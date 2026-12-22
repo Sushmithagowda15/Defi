@@ -1,42 +1,137 @@
-import { createContext, useContext, useEffect, useState } from 'react'
-import { connectWallet } from '../blockchain/web3'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import {
+  connectWallet,
+  getConnectedWalletState,
+  getSepoliaBalance,
+  normalizeChainId,
+  SEPOLIA_CHAIN_ID_DECIMAL,
+} from '../utils/wallet'
 
 const WalletContext = createContext(null)
+const DISCONNECT_STORAGE_KEY = 'defilend_wallet_disconnected'
+const WRONG_NETWORK_ERROR = 'Wrong network. Please switch MetaMask to Sepolia.'
 
 export function WalletProvider({ children }) {
   const [walletAddress, setWalletAddress] = useState('')
   const [walletBalance, setWalletBalance] = useState('')
   const [walletError, setWalletError] = useState('')
+  const [chainId, setChainId] = useState('')
+
+  const walletAddressRef = useRef('')
+  walletAddressRef.current = walletAddress
+
+  const isSepolia = chainId === SEPOLIA_CHAIN_ID_DECIMAL
 
   useEffect(() => {
     const ethereum = window.ethereum
+    if (!ethereum) return
 
-    if (!ethereum?.on) return
+    let isMounted = true
 
-    const handleAccountsChanged = (accounts) => {
-      setWalletAddress(accounts?.[0] || '')
-      setWalletBalance('')
-      setWalletError('')
+    const restoreWalletSession = async () => {
+      try {
+        if (sessionStorage.getItem(DISCONNECT_STORAGE_KEY) === '1') {
+          return
+        }
+
+        const state = await getConnectedWalletState()
+        if (!isMounted || !state.address) return
+
+        setWalletAddress(state.address)
+        setChainId(state.chainId)
+        setWalletBalance(state.balance)
+        setWalletError(state.isSepolia ? '' : WRONG_NETWORK_ERROR)
+      } catch (error) {
+        console.error('Failed to restore wallet session:', error)
+      }
     }
 
-    ethereum.on('accountsChanged', handleAccountsChanged)
+    restoreWalletSession()
+
+    const handleAccountsChanged = async (accounts) => {
+      const nextAddress = accounts?.[0] || ''
+
+      if (!nextAddress) {
+        setWalletAddress('')
+        setWalletBalance('')
+        setWalletError('')
+        return
+      }
+
+      if (sessionStorage.getItem(DISCONNECT_STORAGE_KEY) === '1' && !walletAddressRef.current) {
+        return
+      }
+
+      try {
+        const state = await getConnectedWalletState()
+        if (!isMounted) return
+
+        setWalletAddress(state.address || nextAddress)
+        setChainId(state.chainId)
+        setWalletBalance(state.balance)
+        setWalletError(state.isSepolia ? '' : WRONG_NETWORK_ERROR)
+      } catch (error) {
+        console.error('Failed to update wallet account:', error)
+        if (isMounted) {
+          setWalletAddress(nextAddress)
+          setWalletBalance('')
+        }
+      }
+    }
+
+    const handleChainChanged = async (rawChainId) => {
+      const nextChainId = normalizeChainId(rawChainId)
+      const nextIsSepolia = nextChainId === SEPOLIA_CHAIN_ID_DECIMAL
+
+      setChainId(nextChainId)
+
+      const currentAddress = walletAddressRef.current
+      if (!currentAddress) {
+        setWalletBalance('')
+        setWalletError('')
+        return
+      }
+
+      if (!nextIsSepolia) {
+        setWalletBalance('')
+        setWalletError(WRONG_NETWORK_ERROR)
+        return
+      }
+
+      setWalletError('')
+      try {
+        const balance = await getSepoliaBalance(currentAddress)
+        if (isMounted) {
+          setWalletBalance(balance)
+        }
+      } catch (error) {
+        console.error('Failed to fetch Sepolia balance after network switch:', error)
+        if (isMounted) {
+          setWalletBalance('')
+        }
+      }
+    }
+
+    ethereum.on?.('accountsChanged', handleAccountsChanged)
+    ethereum.on?.('chainChanged', handleChainChanged)
 
     return () => {
-      ethereum.removeListener?.(
-        'accountsChanged',
-        handleAccountsChanged
-      )
+      isMounted = false
+      ethereum.removeListener?.('accountsChanged', handleAccountsChanged)
+      ethereum.removeListener?.('chainChanged', handleChainChanged)
     }
   }, [])
 
   const handleConnectWallet = async () => {
     try {
+      sessionStorage.removeItem(DISCONNECT_STORAGE_KEY)
       setWalletError('')
 
       const wallet = await connectWallet()
 
       setWalletAddress(wallet.address)
-      setWalletBalance(wallet.balance)
+      setWalletBalance(wallet.balance ?? '')
+      setChainId(wallet.chainId || SEPOLIA_CHAIN_ID_DECIMAL)
 
       return wallet
     } catch (error) {
@@ -47,9 +142,11 @@ export function WalletProvider({ children }) {
   }
 
   const disconnectWallet = () => {
+    sessionStorage.setItem(DISCONNECT_STORAGE_KEY, '1')
     setWalletAddress('')
     setWalletBalance('')
     setWalletError('')
+    setChainId('')
   }
 
   return (
@@ -58,6 +155,8 @@ export function WalletProvider({ children }) {
         walletAddress,
         walletBalance,
         walletError,
+        chainId,
+        isSepolia,
         connectWallet: handleConnectWallet,
         disconnectWallet,
       }}

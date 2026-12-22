@@ -1,0 +1,497 @@
+/* =========================================================
+   DeFiLend Transaction PIN Modal Styles
+   Matches the Dark Navy / Purple-Violet Dashboard Theme
+   ========================================================= */
+
+/* Backdrop Overlay */
+.pin-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(3, 6, 15, 0.75);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9999;
+  padding: 16px;
+  animation: pinFadeIn 0.2s ease-out;
+}
+
+/* Modal Window */
+.pin-modal-card {
+  position: relative;
+  width: 100%;
+  max-width: 440px;
+  background: linear-gradient(180deg, #0e1322 0%, #090c17 100%);
+  border: 1px solid rgba(105, 85, 255, 0.24);
+  border-radius: 18px;
+  padding: 30px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6), 0 0 30px rgba(105, 85, 255, 0.12);
+  color: #f5f7ff;
+  font-family: inherit;
+  box-sizing: border-box;
+  animation: pinSlideUp 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Close button */
+.pin-modal-close-btn {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #94a3b8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.pin-modal-close-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+/* Header */
+.pin-modal-header {
+  text-align: center;
+  margin-bottom: 22px;
+}
+
+.pin-modal-icon-badge {
+  width: 52px;
+  height: 52px;
+  margin: 0 auto 14px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(105, 85, 255, 0.2), rgba(85, 66, 223, 0.35));
+  border: 1px solid rgba(105, 85, 255, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 24px;
+  color: #a79aff;
+  box-shadow: 0 4px 16px rgba(105, 85, 255, 0.25);
+}
+
+.pin-modal-icon-badge.lockout {
+  background: rgba(245, 158, 11, 0.15);
+  border-color: rgba(245, 158, 11, 0.4);
+  color: #fbbf24;
+  box-shadow: 0 4px 16px rgba(245, 158, 11, 0.2);
+}
+
+.pin-modal-title {
+  font-size: 20px;
+  font-weight: 700;
+  margin: 0 0 6px;
+  color: #f5f7ff;
+}
+
+.pin-modal-subtitle {
+  font-size: 13px;
+  color: #8391af;
+  margin: 0;
+  line-height: 1.5;
+}
+
+/* Action Badge */
+.pin-action-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  margin-top: 10px;
+  background: rgba(105, 85, 255, 0.12);
+  border: 1px solid rgba(105, 85, 255, 0.3);
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #c4b5fd;
+  text-transform: capitalize;
+}
+
+/* 6-Digit PIN Input Wrapper & Container */
+.pin-input-wrapper {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 22px 0 16px;
+  width: 100%;
+}
+
+.pin-digits-group {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.pin-digit-box {
+  width: 44px;
+  height: 52px;
+  background: rgba(14, 20, 36, 0.85);
+  border: 1px solid rgba(105, 85, 255, 0.24);
+  border-radius: 12px;
+  color: #ffffff;
+  font-size: 22px;
+  font-weight: 700;
+  text-align: center;
+  outline: none;
+  transition: all 0.2s ease;
+  caret-color: #a79aff;
+}
+
+.pin-digit-box:focus {
+  border-color: #6955ff;
+  box-shadow: 0 0 0 3px rgba(105, 85, 255, 0.25), 0 0 16px rgba(105, 85, 255, 0.3);
+  background: rgba(20, 28, 52, 0.95);
+  transform: translateY(-2px);
+}
+
+.pin-digit-box.filled {
+  border-color: rgba(105, 85, 255, 0.5);
+  background: rgba(20, 26, 48, 0.9);
+}
+
+.pin-digit-box.error {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.pin-digit-box:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Eye Show/Hide Toggle Button */
+.pin-toggle-visibility-btn {
+  width: 40px;
+  height: 52px;
+  background: rgba(14, 20, 36, 0.85);
+  border: 1px solid rgba(105, 85, 255, 0.24);
+  border-radius: 12px;
+  color: #94a3b8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: all 0.2s ease;
+  flex-shrink: 0;
+}
+
+.pin-toggle-visibility-btn:hover:not(:disabled) {
+  border-color: #6955ff;
+  color: #a79aff;
+  background: rgba(105, 85, 255, 0.12);
+  box-shadow: 0 0 12px rgba(105, 85, 255, 0.2);
+  transform: translateY(-1px);
+}
+
+.pin-toggle-visibility-btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.pin-toggle-visibility-btn.active {
+  border-color: rgba(105, 85, 255, 0.6);
+  color: #c4b5fd;
+  background: rgba(105, 85, 255, 0.18);
+  box-shadow: 0 0 14px rgba(105, 85, 255, 0.25);
+}
+
+.pin-toggle-visibility-btn:focus-visible {
+  outline: none;
+  border-color: #6955ff;
+  box-shadow: 0 0 0 3px rgba(105, 85, 255, 0.3);
+}
+
+.pin-toggle-visibility-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Error Alert */
+.pin-alert-error {
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 13px;
+  color: #fca5a5;
+  margin-bottom: 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+
+/* Lockout Banner */
+.pin-alert-lockout {
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 13px;
+  color: #fde68a;
+  margin-bottom: 18px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+/* Success Banner */
+.pin-alert-success {
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 13px;
+  color: #6ee7b7;
+  margin-bottom: 18px;
+  text-align: center;
+}
+
+/* Field Group */
+.pin-field-group {
+  margin-bottom: 16px;
+  text-align: left;
+}
+
+.pin-field-group .pin-input-wrapper {
+  margin: 6px 0 10px;
+}
+
+.pin-field-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: #94a3b8;
+  margin-bottom: 6px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.pin-text-input {
+  width: 100%;
+  height: 44px;
+  background: rgba(14, 20, 36, 0.85);
+  border: 1px solid rgba(105, 85, 255, 0.24);
+  border-radius: 10px;
+  padding: 0 14px;
+  color: #ffffff;
+  font-size: 14px;
+  outline: none;
+  box-sizing: border-box;
+  transition: all 0.2s ease;
+}
+
+.pin-text-input:focus {
+  border-color: #6955ff;
+  box-shadow: 0 0 0 3px rgba(105, 85, 255, 0.2);
+}
+
+/* Password Input with Inline Eye Toggle */
+.pin-password-input-wrapper {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.pin-text-input.pin-password-input {
+  padding-right: 46px;
+}
+
+.pin-inline-visibility-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  background: rgba(14, 20, 36, 0.85);
+  border: 1px solid rgba(105, 85, 255, 0.24);
+  border-radius: 8px;
+  color: #94a3b8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: all 0.2s ease;
+}
+
+.pin-inline-visibility-btn:hover:not(:disabled) {
+  border-color: #6955ff;
+  color: #a79aff;
+  background: rgba(105, 85, 255, 0.12);
+  box-shadow: 0 0 12px rgba(105, 85, 255, 0.2);
+}
+
+.pin-inline-visibility-btn.active {
+  border-color: rgba(105, 85, 255, 0.6);
+  color: #c4b5fd;
+  background: rgba(105, 85, 255, 0.18);
+  box-shadow: 0 0 14px rgba(105, 85, 255, 0.25);
+}
+
+.pin-inline-visibility-btn:focus-visible {
+  outline: none;
+  border-color: #6955ff;
+  box-shadow: 0 0 0 3px rgba(105, 85, 255, 0.3);
+}
+
+.pin-inline-visibility-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Buttons */
+.pin-modal-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+.pin-primary-btn {
+  flex: 1;
+  height: 46px;
+  background: linear-gradient(135deg, #6955ff 0%, #5542df 100%);
+  border: none;
+  border-radius: 12px;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 6px 20px rgba(105, 85, 255, 0.3);
+  transition: all 0.2s ease;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.pin-primary-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 24px rgba(105, 85, 255, 0.45);
+}
+
+.pin-primary-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.pin-secondary-btn {
+  height: 46px;
+  padding: 0 18px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  color: #94a3b8;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.pin-secondary-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+/* Links & Helper Text */
+.pin-helper-footer {
+  margin-top: 18px;
+  text-align: center;
+  font-size: 12px;
+  color: #71717a;
+}
+
+.pin-link-btn {
+  background: none;
+  border: none;
+  color: #a79aff;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.pin-link-btn:hover {
+  color: #c4b5fd;
+}
+
+/* Spinner */
+.pin-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #ffffff;
+  border-radius: 50%;
+  animation: pinSpin 0.7s linear infinite;
+}
+
+@keyframes pinSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pinFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes pinSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Responsive adjustments */
+@media (max-width: 480px) {
+  .pin-modal-card {
+    padding: 22px 16px;
+  }
+
+  .pin-input-wrapper {
+    gap: 5px;
+    margin: 16px 0 12px;
+  }
+
+  .pin-digits-group {
+    gap: 5px;
+  }
+
+  .pin-digit-box {
+    width: 36px;
+    height: 46px;
+    font-size: 18px;
+    border-radius: 9px;
+  }
+
+  .pin-toggle-visibility-btn {
+    width: 36px;
+    height: 46px;
+    border-radius: 9px;
+  }
+}

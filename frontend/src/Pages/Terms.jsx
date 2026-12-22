@@ -108,7 +108,7 @@ function Terms() {
             </span>
 
             <strong>
-              80%
+              70%
             </strong>
 
           </div>
@@ -120,7 +120,7 @@ function Terms() {
             </span>
 
             <strong>
-              5%
+              10%
             </strong>
 
           </div>
@@ -317,13 +317,13 @@ function Terms() {
               </span>
 
               <strong>
-                80%
+                70%
               </strong>
 
             </div>
 
             <p>
-              A borrower may borrow up to 80% of the
+              A borrower may borrow up to 70% of the
               USD value of eligible ETH collateral,
               subject to the protocol's available
               borrowing capacity and risk rules.
@@ -332,7 +332,7 @@ function Terms() {
             <p>
               For example, if eligible collateral is
               valued at $1,000, the maximum borrowing
-              capacity at an 80% LTV is $800.
+              capacity at a 70% LTV is $700.
             </p>
 
           </div>
@@ -363,14 +363,14 @@ function Terms() {
               </span>
 
               <strong>
-                5%
+                10%
               </strong>
 
             </div>
 
             <p>
-              The proposed protocol uses a fixed 5%
-              interest rate for borrowing.
+              The deployed protocol uses a fixed 10%
+              annual interest rate for borrowing.
             </p>
 
             <p>

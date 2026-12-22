@@ -1,13 +1,17 @@
 
-import { NavLink, Routes, Route, Navigate, useNavigate } from 'react-router-dom'
+import { NavLink, Routes, Route, Navigate } from 'react-router-dom'
 import './App.css'
 
 import AIChatbot from './Components/AIChatbot'
 import UserProfile from './Components/UserProfile'
+import PinSetupModal from './Components/PinSetupModal'
+import PinChangeModal from './Components/PinChangeModal'
+import PinResetModal from './Components/PinResetModal'
 
 import { useWallet } from './context/WalletContext'
 import { useRisk } from './context/RiskContext'
 import { useAuth } from './context/AuthContext'
+import { usePin } from './context/PinContext'
 
 import Welcome from './Pages/Welcome'
 import Terms from './Pages/Terms'
@@ -16,27 +20,35 @@ import ForgotPassword from './Pages/ForgotPassword'
 import ResetPassword from './Pages/ResetPassword'
 import VerifyEmail from './Pages/VerifyEmail'
 
-import Dashboard from './pages/Dashboard'
-import Lend from './pages/Lend'
-import Borrow from './pages/Borrow'
-import Repay from './pages/Repay'
-import RiskAnalysis from './pages/RiskAnalysis'
-import Transactions from './pages/Transactions'
-import Markets from './pages/Markets'
-import Portfolio from './pages/Portfolio'
+import Dashboard from './Pages/Dashboard'
+import Lend from './Pages/Lend'
+import Borrow from './Pages/Borrow'
+import Repay from './Pages/Repay'
+import RiskAnalysis from './Pages/RiskAnalysis'
+import Transactions from './Pages/Transactions'
+import Markets from './Pages/Markets'
+import Portfolio from './Pages/Portfolio'
 
 
 function DashboardLayout() {
-  const navigate = useNavigate()
-
   const {
     walletAddress,
     walletError,
+    isSepolia,
     connectWallet,
     disconnectWallet,
   } = useWallet()
 
   const { setRiskData } = useRisk()
+
+  const {
+    isPinSetupOpen,
+    closePinSetup,
+    isPinChangeOpen,
+    closePinChange,
+    isPinResetOpen,
+    closePinReset,
+  } = usePin()
 
   const handleConnectWallet = async () => {
     try {
@@ -61,7 +73,7 @@ function DashboardLayout() {
         <div className="brand">
           <div className="brand-icon">◆</div>
 
-          <div className="brand-text">
+          <div className="brand-info">
             <h2>DeFiLend</h2>
             <span>ETH Lending Protocol</span>
           </div>
@@ -69,9 +81,34 @@ function DashboardLayout() {
 
         <div className="topbar-right">
 
-          <div className="network">
-            <span className="network-dot"></span>
-            <span>Ethereum</span>
+          <div
+            className={`network ${walletAddress && !isSepolia ? 'wrong' : ''}`}
+            onClick={walletAddress && !isSepolia ? handleConnectWallet : undefined}
+            style={walletAddress && !isSepolia ? { cursor: 'pointer' } : undefined}
+            title={
+              !walletAddress
+                ? 'Ethereum Sepolia Network (wallet not connected)'
+                : isSepolia
+                  ? 'Connected to Ethereum Sepolia'
+                  : 'Wrong network detected. Click to switch to Sepolia.'
+            }
+          >
+            <span
+              className={`network-dot ${
+                !walletAddress
+                  ? 'neutral'
+                  : !isSepolia
+                    ? 'wrong'
+                    : ''
+              }`}
+            ></span>
+            <span>
+              {!walletAddress
+                ? 'Sepolia Ready'
+                : isSepolia
+                  ? 'Sepolia'
+                  : 'Wrong Network'}
+            </span>
           </div>
 
           {/* USER PROFILE */}
@@ -231,11 +268,31 @@ function DashboardLayout() {
 
             <div className="protocol-status">
 
-              <span className="status-dot"></span>
+              <span
+                className={`status-dot ${
+                  !walletAddress
+                    ? 'status-dot--neutral'
+                    : !isSepolia
+                      ? 'status-dot--wrong'
+                      : ''
+                }`}
+              ></span>
 
               <div className="protocol-info">
-                <strong>Protocol Online</strong>
-                <small>All systems operational</small>
+                <strong>
+                  {!walletAddress
+                    ? 'Protocol Ready'
+                    : isSepolia
+                      ? 'Sepolia Active'
+                      : 'Wrong Network'}
+                </strong>
+                <small>
+                  {!walletAddress
+                    ? 'Connect MetaMask for Sepolia'
+                    : isSepolia
+                      ? 'Connected to Sepolia network'
+                      : 'Switch MetaMask to Sepolia'}
+                </small>
               </div>
 
             </div>
@@ -307,6 +364,20 @@ function DashboardLayout() {
       </div>
 
       <AIChatbot />
+
+      {/* Security PIN Modals */}
+      <PinSetupModal
+        isOpen={isPinSetupOpen}
+        onClose={closePinSetup}
+      />
+      <PinChangeModal
+        isOpen={isPinChangeOpen}
+        onClose={closePinChange}
+      />
+      <PinResetModal
+        isOpen={isPinResetOpen}
+        onClose={closePinReset}
+      />
 
     </div>
   )

@@ -1,28 +1,41 @@
 const AUTH_BASE_URL = '/api/auth'
 
+async function requestAuthJson(path, options, fallbackMessage) {
+  const response = await fetch(`${AUTH_BASE_URL}${path}`, options)
+
+  let data = null
+  try {
+    data = await response.json()
+  } catch {
+    data = null
+  }
+
+  if (!response.ok) {
+    const error = new Error(data?.message || fallbackMessage)
+    error.status = response.status
+    error.data = data || {}
+    throw error
+  }
+
+  return data || {}
+}
+
 /**
  * Register a new user
  * @param {Object} credentials - { name, email, password }
  */
 export async function registerUser({ name, email, password }) {
-  const response = await fetch(`${AUTH_BASE_URL}/register`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
+  return requestAuthJson(
+    '/register',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ name, email, password }),
     },
-    body: JSON.stringify({ name, email, password }),
-  })
-
-  const data = await response.json()
-
-  if (!response.ok) {
-    const error = new Error(data.message || 'Registration failed')
-    error.status = response.status
-    error.data = data
-    throw error
-  }
-
-  return data
+    'Registration failed'
+  )
 }
 
 /**
@@ -30,24 +43,17 @@ export async function registerUser({ name, email, password }) {
  * @param {string} token
  */
 export async function verifyEmail(token) {
-  const response = await fetch(`${AUTH_BASE_URL}/verify-email`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
+  return requestAuthJson(
+    '/verify-email',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ token }),
     },
-    body: JSON.stringify({ token }),
-  })
-
-  const data = await response.json()
-
-  if (!response.ok) {
-    const error = new Error(data.message || 'Email verification failed')
-    error.status = response.status
-    error.data = data
-    throw error
-  }
-
-  return data
+    'Email verification failed'
+  )
 }
 
 /**
@@ -55,24 +61,17 @@ export async function verifyEmail(token) {
  * @param {string} email
  */
 export async function resendVerification(email) {
-  const response = await fetch(`${AUTH_BASE_URL}/resend-verification`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
+  return requestAuthJson(
+    '/resend-verification',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ email }),
     },
-    body: JSON.stringify({ email }),
-  })
-
-  const data = await response.json()
-
-  if (!response.ok) {
-    const error = new Error(data.message || 'Failed to resend verification email')
-    error.status = response.status
-    error.data = data
-    throw error
-  }
-
-  return data
+    'Failed to resend verification email'
+  )
 }
 
 /**
@@ -80,24 +79,17 @@ export async function resendVerification(email) {
  * @param {Object} credentials - { email, password }
  */
 export async function loginUser({ email, password }) {
-  const response = await fetch(`${AUTH_BASE_URL}/login`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
+  return requestAuthJson(
+    '/login',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ email, password }),
     },
-    body: JSON.stringify({ email, password }),
-  })
-
-  const data = await response.json()
-
-  if (!response.ok) {
-    const error = new Error(data.message || 'Login failed')
-    error.status = response.status
-    error.data = data
-    throw error
-  }
-
-  return data
+    'Login failed'
+  )
 }
 
 /**
@@ -105,24 +97,17 @@ export async function loginUser({ email, password }) {
  * @param {string} email
  */
 export async function forgotPassword(email) {
-  const response = await fetch(`${AUTH_BASE_URL}/forgot-password`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
+  return requestAuthJson(
+    '/forgot-password',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ email }),
     },
-    body: JSON.stringify({ email }),
-  })
-
-  const data = await response.json()
-
-  if (!response.ok) {
-    const error = new Error(data.message || 'Password reset request failed')
-    error.status = response.status
-    error.data = data
-    throw error
-  }
-
-  return data
+    'Password reset request failed'
+  )
 }
 
 /**
@@ -130,24 +115,17 @@ export async function forgotPassword(email) {
  * @param {Object} payload - { token, newPassword }
  */
 export async function resetPassword({ token, newPassword }) {
-  const response = await fetch(`${AUTH_BASE_URL}/reset-password`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
+  return requestAuthJson(
+    '/reset-password',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ token, newPassword }),
     },
-    body: JSON.stringify({ token, newPassword }),
-  })
-
-  const data = await response.json()
-
-  if (!response.ok) {
-    const error = new Error(data.message || 'Password reset failed')
-    error.status = response.status
-    error.data = data
-    throw error
-  }
-
-  return data
+    'Password reset failed'
+  )
 }
 
 /**
@@ -155,22 +133,15 @@ export async function resetPassword({ token, newPassword }) {
  * @param {string} token - JWT token
  */
 export async function getCurrentUser(token) {
-  const response = await fetch(`${AUTH_BASE_URL}/me`, {
-    method: 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
+  return requestAuthJson(
+    '/me',
+    {
+      method: 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
     },
-  })
-
-  const data = await response.json()
-
-  if (!response.ok) {
-    const error = new Error(data.message || 'Failed to fetch user session')
-    error.status = response.status
-    error.data = data
-    throw error
-  }
-
-  return data
+    'Failed to fetch user session'
+  )
 }

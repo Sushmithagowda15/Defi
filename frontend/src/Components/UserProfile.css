@@ -130,14 +130,14 @@
   flex-shrink: 0;
 }
 
-.profile-identity-info {
+.profile-identity {
   display: flex;
   flex-direction: column;
   min-width: 0;
   flex: 1;
 }
 
-.profile-display-name {
+.profile-identity h3 {
   color: #f5f7ff;
   font-size: 16px;
   font-weight: 700;
@@ -148,7 +148,7 @@
   text-overflow: ellipsis;
 }
 
-.profile-display-email {
+.profile-identity p {
   color: #8895b3;
   font-size: 12px;
   margin: 0 0 6px;
@@ -309,6 +309,57 @@
 .profile-badge-notset {
   color: #94a3b8;
   font-size: 12px;
+}
+
+.profile-badge-active {
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  font-size: 11px;
+}
+
+.profile-pin-actions-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.profile-pin-action-btn {
+  flex: 1;
+  height: 32px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid rgba(105, 85, 255, 0.3);
+  background: rgba(105, 85, 255, 0.15);
+  color: #c4b5fd;
+  transition: all 0.2s ease;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.profile-pin-action-btn:hover {
+  background: rgba(105, 85, 255, 0.28);
+  color: #ffffff;
+}
+
+.profile-pin-action-btn.outline {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: transparent;
+  color: #94a3b8;
+}
+
+.profile-pin-action-btn.outline:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #f1f5f9;
+}
+
+.profile-pin-action-btn.primary {
+  background: linear-gradient(135deg, #6955ff 0%, #5542df 100%);
+  border: none;
+  color: #ffffff;
 }
 
 /* Logout Action */

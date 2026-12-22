@@ -175,7 +175,7 @@ export default function AIChatbot() {
     if (q.includes('health factor')) {
       const health = Number.isFinite(riskData.healthFactor)
         ? riskData.healthFactor.toFixed(2)
-        : 'Not available'
+        : 'No Debt'
 
       return `Your reported Health Factor is ${health}. This is a protocol-specific metric; it does not guarantee liquidation safety.`
     }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useAuth } from '../context/AuthContext'
 import { useWallet } from '../context/WalletContext'
+import { usePin } from '../context/PinContext'
 import './UserProfile.css'
 
 function shortenAddress(address) {
@@ -10,7 +11,8 @@ function shortenAddress(address) {
 
 export default function UserProfile() {
   const { user, logout } = useAuth()
-  const { walletAddress, walletBalance } = useWallet()
+  const { walletAddress, walletBalance, isSepolia } = useWallet()
+  const { hasPin, openPinSetup, openPinChange, openPinReset } = usePin()
 
   const [isOpen, setIsOpen] = useState(false)
   const profileRef = useRef(null)
@@ -125,10 +127,17 @@ export default function UserProfile() {
 
               <span className="profile-item-value">
                 {walletAddress ? (
-                  <>
-                    <span className="profile-wallet-connected-dot" />
-                    Connected
-                  </>
+                  isSepolia ? (
+                    <>
+                      <span className="profile-wallet-connected-dot" />
+                      Connected (Sepolia)
+                    </>
+                  ) : (
+                    <>
+                      <span className="profile-wallet-disconnected-dot" />
+                      Wrong Network
+                    </>
+                  )
                 ) : (
                   <>
                     <span className="profile-wallet-disconnected-dot" />
@@ -157,9 +166,11 @@ export default function UserProfile() {
                 </span>
 
                 <span className="profile-item-value profile-balance-highlight">
-                  {walletBalance
-                    ? `${Number(walletBalance).toFixed(4)} ETH`
-                    : 'Loading...'}
+                  {!isSepolia
+                    ? 'Switch to Sepolia'
+                    : walletBalance !== ''
+                      ? `${Number(walletBalance).toFixed(4)} ETH`
+                      : 'Loading...'}
                 </span>
               </div>
             )}
@@ -215,9 +226,47 @@ export default function UserProfile() {
                 Transaction PIN
               </span>
 
-              <span className="profile-pin-tag profile-badge-notset">
-                Not Set
+              <span className={`profile-pin-tag ${hasPin ? 'profile-badge-active' : 'profile-badge-notset'}`}>
+                {hasPin ? 'Configured' : 'Not Set'}
               </span>
+            </div>
+
+            <div className="profile-pin-actions-row">
+              {hasPin ? (
+                <>
+                  <button
+                    type="button"
+                    className="profile-pin-action-btn"
+                    onClick={() => {
+                      setIsOpen(false)
+                      openPinChange()
+                    }}
+                  >
+                    Change PIN
+                  </button>
+                  <button
+                    type="button"
+                    className="profile-pin-action-btn outline"
+                    onClick={() => {
+                      setIsOpen(false)
+                      openPinReset()
+                    }}
+                  >
+                    Forgot PIN?
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="profile-pin-action-btn primary"
+                  onClick={() => {
+                    setIsOpen(false)
+                    openPinSetup()
+                  }}
+                >
+                  Configure PIN
+                </button>
+              )}
             </div>
           </div>
 

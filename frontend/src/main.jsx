@@ -7,6 +7,7 @@ import App from './App.jsx'
 import { AuthProvider } from './context/AuthContext.jsx'
 import { WalletProvider } from './context/WalletContext.jsx'
 import { RiskProvider } from './context/RiskContext.jsx'
+import { PinProvider } from './context/PinContext.jsx'
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
@@ -14,7 +15,9 @@ createRoot(document.getElementById('root')).render(
       <AuthProvider>
         <WalletProvider>
           <RiskProvider>
-            <App />
+            <PinProvider>
+              <App />
+            </PinProvider>
           </RiskProvider>
         </WalletProvider>
       </AuthProvider>

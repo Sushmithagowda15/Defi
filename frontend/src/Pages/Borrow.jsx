@@ -1,2634 +1,1295 @@
-import { useEffect, useState } from 'react'
-
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
-
   BrowserProvider,
-
   Contract,
-
+  MaxUint256,
   formatEther,
-
   formatUnits,
-
   parseUnits,
-
 } from 'ethers'
 
-
-
 import { useWallet } from '../context/WalletContext'
-
-
+import { usePin } from '../context/PinContext'
 
 import {
-
   LENDING_POOL_ADDRESS,
-
   LENDING_POOL_ABI,
-
 } from '../utils/contracts'
+import TransactionPinModal from '../Components/TransactionPinModal'
 
+const SEPOLIA_CHAIN_ID = 11155111n
 
+function getHealthFactorMeta(healthFactor) {
+  if (healthFactor === null) {
+    return {
+      label: 'No Debt',
+      tone: 'neutral',
+      note: 'No active debt · Safe until borrowing',
+    }
+  }
 
+  if (healthFactor > 2.0) {
+    return {
+      label: 'Very Healthy',
+      tone: 'safe',
+      note: 'Very Healthy · Liquidates below 1.0',
+    }
+  }
 
+  if (healthFactor >= 1.5) {
+    return {
+      label: 'Healthy',
+      tone: 'safe',
+      note: 'Healthy · Liquidates below 1.0',
+    }
+  }
+
+  if (healthFactor > 1.0) {
+    return {
+      label: 'At Risk',
+      tone: 'warning',
+      note: 'At Risk · Liquidates below 1.0',
+    }
+  }
+
+  return {
+    label: 'Liquidation Risk',
+    tone: 'danger',
+    note: 'Eligible for liquidation (HF < 1.0)',
+  }
+}
+
+function tryParseUsdc(value) {
+  const trimmed = String(value || '').trim()
+  if (!trimmed || !/^\d+(\.\d+)?$/.test(trimmed)) {
+    return null
+  }
+  if (trimmed.includes('.')) {
+    const [, decimals = ''] = trimmed.split('.')
+    if (decimals.length > 6) {
+      return null
+    }
+  }
+  try {
+    return parseUnits(trimmed, 6)
+  } catch {
+    return null
+  }
+}
 
 function Borrow() {
+  const navigate = useNavigate()
 
   // =========================================================
-
-  // WALLET
-
+  // WALLET & PIN
   // =========================================================
 
-
-
-  const { walletAddress, walletError } = useWallet()
-
-
-
-
+  const {
+    walletAddress,
+    walletError,
+    isSepolia,
+    connectWallet,
+  } = useWallet()
+  const { hasPin, openPinSetup } = usePin()
+  const [pinModalOpen, setPinModalOpen] = useState(false)
 
   // =========================================================
-
   // BORROW POSITION
-
   // =========================================================
 
-
-
-  // ETH collateral
-
+  const [collateralWei, setCollateralWei] = useState(0n)
   const [collateral, setCollateral] = useState('0')
-
-
-
-  // Current USDC debt
-
+  const [collateralUsd, setCollateralUsd] = useState('0')
+  const [principalBorrowed, setPrincipalBorrowed] = useState('0')
   const [borrowed, setBorrowed] = useState('0')
-
-
-
-  // Maximum USDC that can be borrowed
-
-  const [maxBorrow, setMaxBorrow] = useState('0')
-
-
-
-  // Health factor
-
+  const [totalMaxBorrow, setTotalMaxBorrow] = useState('0')
+  const [availableBorrowWei, setAvailableBorrowWei] = useState(0n)
   const [healthFactor, setHealthFactor] = useState(null)
-
-
-
-  // Borrow interest rate
-
-  const [interestRate, setInterestRate] = useState('0')
-
-
-
-  // Maximum LTV
-
-  const [maxLTV, setMaxLTV] = useState('0')
-
-
-
-  // Whether a borrowing position is active
-
+  const [interestRate, setInterestRate] = useState('')
+  const [maxLTV, setMaxLTV] = useState('')
   const [active, setActive] = useState(false)
 
-
-
-
-
   // =========================================================
-
-  // INPUT
-
+  // INPUT & UI STATE
   // =========================================================
-
-
 
   const [borrowAmount, setBorrowAmount] = useState('')
-
-
-
-
-
-  // =========================================================
-
-  // UI STATE
-
-  // =========================================================
-
-
-
-
+  const [loadError, setLoadError] = useState('')
+  const [formError, setFormError] = useState('')
   const [statusMessage, setStatusMessage] = useState('')
-
+  const [isLoadingPosition, setIsLoadingPosition] = useState(false)
   const [isBorrowing, setIsBorrowing] = useState(false)
+  const [refreshTick, setRefreshTick] = useState(0)
 
+  const requestIdRef = useRef(0)
 
-
-
+  const resetPositionState = useCallback(() => {
+    setCollateralWei(0n)
+    setCollateral('0')
+    setCollateralUsd('0')
+    setPrincipalBorrowed('0')
+    setBorrowed('0')
+    setTotalMaxBorrow('0')
+    setAvailableBorrowWei(0n)
+    setHealthFactor(null)
+    setInterestRate('')
+    setMaxLTV('')
+    setActive(false)
+  }, [])
 
   // =========================================================
-
   // LOAD BORROW POSITION
-
   // =========================================================
 
-
-
-  const loadBorrowPosition = async (address) => {
-
-    try {
+  const loadBorrowPosition = useCallback(
+    async (address, requestId) => {
+      const isCurrent = () =>
+        requestId === undefined || requestId === requestIdRef.current
 
       if (!window.ethereum || !address) {
-
         return
-
       }
-
-
-
-      setStatusMessage('')
-
-
 
       const provider = new BrowserProvider(window.ethereum)
+      const network = await provider.getNetwork()
 
+      if (!isCurrent()) return
 
+      if (network.chainId !== SEPOLIA_CHAIN_ID) {
+        resetPositionState()
+        setLoadError('')
+        return
+      }
 
       const lendingPool = new Contract(
-
         LENDING_POOL_ADDRESS,
-
         LENDING_POOL_ABI,
-
         provider
-
       )
 
-
-
-
-
-      // =====================================================
-
-      // GET LOAN
-
-      // =====================================================
-
-
-
-      const loan = await lendingPool.loans(address)
-
-
-
-
-
-      // =====================================================
-
-      // ETH COLLATERAL
-
-      // =====================================================
-
-
-
-      const collateralAmount = formatEther(
-
-        loan.collateralAmount
-
-      )
-
-
-
-      setCollateral(collateralAmount)
-
-
-
-
-
-      // =====================================================
-
-      // ACTIVE STATUS
-
-      // =====================================================
-
-
-
-      setActive(Boolean(loan.active))
-
-
-
-
-
-      // =====================================================
-
-      // CURRENT DEBT
-
-      //
-
-      // USDC = 6 decimals
-
-      // =====================================================
-
-
-
-      const currentDebt =
-
-        await lendingPool.getCurrentDebt(address)
-
-
-
-      const formattedDebt = formatUnits(
-
-        currentDebt,
-
-        6
-
-      )
-
-
-
-      setBorrowed(formattedDebt)
-
-
-
-
-
-      // =====================================================
-
-      // MAXIMUM BORROW AMOUNT
-
-      //
-
-      // USDC = 6 decimals
-
-      // =====================================================
-
-
-
-      
-const maxBorrowAmount =
-  await lendingPool.getMaxBorrowAmount(address)
-
-// getMaxBorrowAmount returns total capacity.
-// Subtract existing debt to calculate remaining capacity.
-const availableBorrowAmount =
-  maxBorrowAmount > currentDebt
-    ? maxBorrowAmount - currentDebt
-    : 0n
-
-const formattedMaxBorrow =
-  formatUnits(availableBorrowAmount, 6)
-
-setMaxBorrow(formattedMaxBorrow)
-
-
-
-
-      setMaxBorrow(formattedMaxBorrow)
-
-
-
-
-
-      // =====================================================
-
-      // HEALTH FACTOR
-
-      //
-
-      // Contract value is expected to use 18 decimals.
-
-      // =====================================================
-
-
-
-      const health =
-
-        await lendingPool.getHealthFactor(address)
-
-
-
-      const formattedHealth =
-
-        Number(
-
-          formatUnits(
-
-            health,
-
-            18
-
-          )
-
-        )
-
-
-
-      setHealthFactor(formattedHealth)
-
-
-
-
-
-      // =====================================================
-
-      // INTEREST RATE
-
-      //
-
-      // Contract uses 2 decimal places.
-
-      // Example:
-
-      // 500 -> 5.00%
-
-      // =====================================================
-
-
-
-      const rate =
-
-        await lendingPool.INTEREST_RATE()
-
-
-
-      const formattedRate =
-
-        formatUnits(
-
-          rate,
-
-          2
-
-        )
-
-
-
-      setInterestRate(formattedRate)
-
-
-
-
-
-      // =====================================================
-
-      // MAXIMUM LTV
-
-      //
-
-      // Example:
-
-      // 8000 -> 80.00%
-
-      // =====================================================
-
-
-
-      const ltv =
-
-        await lendingPool.MAX_LTV()
-
-
-
-      const formattedLTV =
-
-        formatUnits(
-
-          ltv,
-
-          2
-
-        )
-
-
-
-      setMaxLTV(formattedLTV)
-
-
-
-
-
-    } catch (error) {
-
-      console.error(
-
-        'Failed to load borrow position:',
-
-        error
-
-      )
-
-
-
-      setStatusMessage(
-
-        error?.reason ||
-
-        error?.shortMessage ||
-
-        error?.message ||
-
-        'Failed to load your borrowing position.'
-
-      )
-
-    }
-
-  }
-
-
-
-
-
-  // =========================================================
-
-  // =========================================================
-
-  // LOAD BORROW POSITION WHEN GLOBAL WALLET CHANGES
-
-  // =========================================================
-
-
+      const [
+        loan,
+        collateralValueWei,
+        currentDebtWei,
+        maxBorrowCapWei,
+        rawHealthFactor,
+        rawRate,
+        rawLtv,
+      ] = await Promise.all([
+        lendingPool.loans(address),
+        lendingPool.getCollateralValue(address),
+        lendingPool.getCurrentDebt(address),
+        lendingPool.getMaxBorrowAmount(address),
+        lendingPool.getHealthFactor(address),
+        lendingPool.INTEREST_RATE(),
+        lendingPool.MAX_LTV(),
+      ])
+
+      if (!isCurrent()) return
+
+      // LendingPool.sol units:
+      // - collateralAmount & getCollateralValue & getHealthFactor: 18 decimals
+      // - borrowedAmount, getCurrentDebt, getMaxBorrowAmount: 6 decimals (USDC)
+      // - INTEREST_RATE (10 = 10%), MAX_LTV (70 = 70%): whole percentages
+      const loanCollateralWei = loan.collateralAmount ?? loan[0] ?? 0n
+      const loanPrincipalWei = loan.borrowedAmount ?? loan[1] ?? 0n
+      const isLoanActive = Boolean(loan.active ?? loan[3] ?? false)
+
+      const remainingBorrowWei =
+        maxBorrowCapWei > currentDebtWei
+          ? maxBorrowCapWei - currentDebtWei
+          : 0n
+
+      const parsedHealthFactor =
+        rawHealthFactor === MaxUint256 || rawHealthFactor >= MaxUint256
+          ? null
+          : Number(formatUnits(rawHealthFactor, 18))
+
+      setCollateralWei(loanCollateralWei)
+      setCollateral(formatEther(loanCollateralWei))
+      setCollateralUsd(formatUnits(collateralValueWei, 18))
+      setPrincipalBorrowed(formatUnits(loanPrincipalWei, 6))
+      setBorrowed(formatUnits(currentDebtWei, 6))
+      setTotalMaxBorrow(formatUnits(maxBorrowCapWei, 6))
+      setAvailableBorrowWei(remainingBorrowWei)
+      setHealthFactor(parsedHealthFactor)
+      setInterestRate(Number(rawRate).toString())
+      setMaxLTV(Number(rawLtv).toString())
+      setActive(isLoanActive || currentDebtWei > 0n)
+      setLoadError('')
+    },
+    [resetPositionState]
+  )
 
   useEffect(() => {
+    const requestId = ++requestIdRef.current
 
-    if (!walletAddress) {
-
-      setCollateral('0')
-
-      setBorrowed('0')
-
-      setMaxBorrow('0')
-
-      setHealthFactor(null)
-
-      setInterestRate('0')
-
-      setMaxLTV('0')
-
-      setActive(false)
-
+    if (!walletAddress || !isSepolia) {
+      resetPositionState()
       setBorrowAmount('')
-
+      setPinModalOpen(false)
+      setLoadError('')
+      setFormError('')
       setStatusMessage('')
-
-      return
-
+      setIsLoadingPosition(false)
+      return () => {
+        requestIdRef.current += 1
+      }
     }
 
+    setPinModalOpen(false)
 
+    const fetchBorrowData = async () => {
+      try {
+        setIsLoadingPosition(true)
+        setLoadError('')
+        await loadBorrowPosition(walletAddress, requestId)
+      } catch (error) {
+        console.error('Failed to load borrow position:', error)
+
+        if (requestId === requestIdRef.current) {
+          resetPositionState()
+          setLoadError(
+            error?.shortMessage ||
+              error?.reason ||
+              error?.message ||
+              'Failed to load borrowing data from Sepolia.'
+          )
+        }
+      } finally {
+        if (requestId === requestIdRef.current) {
+          setIsLoadingPosition(false)
+        }
+      }
+    }
 
     setBorrowAmount('')
-
+    setFormError('')
     setStatusMessage('')
+    fetchBorrowData()
 
-    loadBorrowPosition(walletAddress)
+    return () => {
+      requestIdRef.current += 1
+    }
+  }, [
+    walletAddress,
+    isSepolia,
+    refreshTick,
+    loadBorrowPosition,
+    resetPositionState,
+  ])
 
-  }, [walletAddress])
-
-
-
-
-  // BORROW AMOUNT INPUT
+  const showLiveData = Boolean(
+    walletAddress && isSepolia && !loadError
+  )
 
   // =========================================================
-
-
+  // BORROW AMOUNT INPUT
+  // =========================================================
 
   const handleBorrowAmountChange = (event) => {
-
     const value = event.target.value
 
-
-
-
-
-    // Allow empty input
-
     if (value === '') {
-
       setBorrowAmount('')
-
+      setFormError('')
       setStatusMessage('')
-
       return
-
     }
 
-
-
-
-
-    // Only positive numbers
-
-    if (Number(value) < 0) {
-
+    if (!/^\d*\.?\d*$/.test(value)) {
       return
-
     }
-
-
-
-
-
-    // Prevent more than 6 decimal places
 
     if (value.includes('.')) {
-
-      const decimalPart =
-
-        value.split('.')[1]
-
-
-
+      const decimalPart = value.split('.')[1]
       if (decimalPart.length > 6) {
-
         return
-
       }
-
     }
-
-
-
-
-
-    setStatusMessage('')
-
-    setStatusMessage('')
-
-
 
     setBorrowAmount(value)
+    setFormError('')
+    setStatusMessage('')
 
+    const parsedAmountWei = tryParseUsdc(value)
+    if (parsedAmountWei === null || parsedAmountWei <= 0n) {
+      setFormError('Please enter a borrow amount greater than 0.')
+      return
+    }
+
+    if (parsedAmountWei > availableBorrowWei) {
+      setFormError(
+        `Amount exceeds your available borrowing capacity of ${Number(
+          formatUnits(availableBorrowWei, 6)
+        ).toFixed(6)} USDC.`
+      )
+    }
   }
 
-
-
-
-
   // =========================================================
-
   // MAX BORROW
-
   // =========================================================
-
-
 
   const handleMaxBorrow = () => {
+    setFormError('')
+    setStatusMessage('')
 
     if (!walletAddress) {
-
-      setStatusMessage(
-
-        'Please connect your wallet first.'
-
-      )
-
-
-
+      setFormError('Please connect your wallet first.')
       return
-
     }
 
-
-
-
-
-    if (Number(maxBorrow) <= 0) {
-
-      setStatusMessage(
-
-        'You currently have no available borrowing capacity.'
-
-      )
-
-
-
+    if (!isSepolia) {
+      setFormError('Please switch MetaMask to Sepolia first.')
       return
-
     }
 
+    if (collateralWei <= 0n) {
+      setFormError('Deposit ETH collateral before borrowing USDC.')
+      return
+    }
 
+    if (availableBorrowWei <= 0n) {
+      setFormError('You currently have no available borrowing capacity.')
+      return
+    }
 
-
-
-    setStatusMessage('')
-
-    setStatusMessage('')
-
-
-
-    setBorrowAmount(
-
-      Number(maxBorrow).toFixed(6)
-
-    )
-
+    setBorrowAmount(formatUnits(availableBorrowWei, 6))
   }
 
-
-
-
-
   // =========================================================
-
-  // BORROW
-
+  // BORROW VALIDATION & PIN TRIGGER
   // =========================================================
-
-
 
   const handleBorrow = async () => {
-
     try {
-
+      setFormError('')
       setStatusMessage('')
-
-      setStatusMessage('')
-
-
-
-
-
-      // =====================================================
-
-      // WALLET CHECK
-
-      // =====================================================
-
-
-
-      if (!walletAddress) {
-
-        setStatusMessage(
-
-          'Please connect your wallet first.'
-
-        )
-
-
-
-        return
-
-      }
-
-
-
-
-
-      // =====================================================
-
-      // AMOUNT CHECK
-
-      // =====================================================
-
-
-
-      if (
-
-        !borrowAmount ||
-
-        Number(borrowAmount) <= 0
-
-      ) {
-
-        setStatusMessage(
-
-          'Please enter an amount to borrow.'
-
-        )
-
-
-
-        return
-
-      }
-
-
-
-
-
-      // =====================================================
-
-      // MAXIMUM CAPACITY CHECK
-
-      // =====================================================
-
-
-
-      if (
-
-        Number(borrowAmount) >
-
-        Number(maxBorrow)
-
-      ) {
-
-        setStatusMessage(
-
-          `Borrow amount exceeds your maximum borrowing capacity of ${Number(
-
-            maxBorrow
-
-          ).toFixed(6)} USDC.`
-
-        )
-
-
-
-        return
-
-      }
-
-
-
-
-
-      // =====================================================
-
-      // VALIDATE DECIMAL PRECISION
-
-      // =====================================================
-
-
-
-      if (borrowAmount.includes('.')) {
-
-        const decimals =
-
-          borrowAmount.split('.')[1]
-
-
-
-        if (decimals.length > 6) {
-
-          setStatusMessage(
-
-            'USDC supports a maximum of 6 decimal places.'
-
-          )
-
-
-
-          return
-
-        }
-
-      }
-
-
-
-
-
-      setIsBorrowing(true)
-
-
-
-      setStatusMessage(
-
-        'Connecting to your wallet...'
-
-      )
-
-
-
-
-
-      // =====================================================
-
-      // PROVIDER
-
-      // =====================================================
-
-
 
       if (!window.ethereum) {
-
-        throw new Error(
-
-          'MetaMask or another compatible wallet was not found.'
-
-        )
-
+        setFormError('MetaMask or another compatible wallet was not found.')
+        return
       }
 
-
-
-      const provider =
-
-        new BrowserProvider(
-
-          window.ethereum
-
-        )
-
-        
-const network = await provider.getNetwork()
-
-if (network.chainId !== 11155111n) {
-  throw new Error(
-    'Please switch MetaMask to the Sepolia network.'
-  )
-}
-
-const deployedCode =
-  await provider.getCode(LENDING_POOL_ADDRESS)
-
-if (deployedCode === '0x') {
-  throw new Error(
-    'No contract is deployed at the configured LendingPool address on Sepolia.'
-  )
-}
-
-
-
-
-
-
-      // =====================================================
-
-      // CHECK CURRENT ACCOUNT
-
-      // =====================================================
-
-
-
-      const signer =
-
-        await provider.getSigner()
-
-
-
-      const signerAddress =
-
-        await signer.getAddress()
-
-
-
-
-
-      // =====================================================
-
-      // MAKE SURE ACCOUNT DID NOT CHANGE
-
-      // =====================================================
-
-
-
-      if (
-
-        signerAddress.toLowerCase() !==
-
-        walletAddress.toLowerCase()
-
-      ) {
-
-        throw new Error(
-
-          'Wallet account changed. Please try the borrow transaction again.'
-
-        )
-
+      if (!walletAddress) {
+        setFormError('Please connect your wallet first.')
+        return
       }
 
+      if (!isSepolia) {
+        setFormError('Please switch MetaMask to the Sepolia network before borrowing.')
+        return
+      }
 
+      if (collateralWei <= 0n) {
+        setFormError('Deposit ETH collateral first before borrowing USDC.')
+        return
+      }
 
+      const parsedAmountWei = tryParseUsdc(borrowAmount)
+      if (parsedAmountWei === null || parsedAmountWei <= 0n) {
+        setFormError('Please enter a valid USDC borrow amount greater than 0.')
+        return
+      }
 
-
-      // =====================================================
-
-      // CONTRACT WITH SIGNER
-
-      // =====================================================
-
-
-
-      const lendingPool =
-
-        new Contract(
-
-          LENDING_POOL_ADDRESS,
-
-          LENDING_POOL_ABI,
-
-          signer
-
+      if (parsedAmountWei > availableBorrowWei) {
+        setFormError(
+          `Borrow amount exceeds your available borrowing capacity of ${Number(
+            formatUnits(availableBorrowWei, 6)
+          ).toFixed(6)} USDC.`
         )
-
-
-
-
-
-      // =====================================================
-
-      // CONVERT USDC TO SMALLEST UNIT
-
-      //
-
-      // 1 USDC = 1,000,000 units
-
-      //
-
-      // Example:
-
-      //
-
-      // 10 USDC
-
-      //
-
-      // becomes:
-
-      //
-
-      // 10000000
-
-      // =====================================================
-
-
-
-      const amountInUSDC =
-
-        parseUnits(
-
-          borrowAmount,
-
-          6
-
-        )
-        
-setStatusMessage(
-  'Checking borrowing conditions...'
-)
-
-// Simulate the transaction first to expose contract reverts
-// before asking MetaMask to submit a transaction.
-await lendingPool.borrow.staticCall(amountInUSDC)
-
-
-
-
-
-
-      // =====================================================
-
-      // BORROW TRANSACTION
-
-      // =====================================================
-
-
-
-      setStatusMessage(
-
-        'Confirm the borrowing transaction in your wallet...'
-
-      )
-
-
-
-
-
-      const transaction =
-
-        await lendingPool.borrow(
-
-          amountInUSDC
-
-        )
-
-
-
-
-
-      // =====================================================
-
-      // TRANSACTION SUBMITTED
-
-      // =====================================================
-
-
-
-      setStatusMessage(
-
-        'Borrow transaction submitted. Waiting for blockchain confirmation...'
-
-      )
-
-
-
-
-
-      // =====================================================
-
-      // WAIT FOR CONFIRMATION
-
-      // =====================================================
-
-
-
-      await transaction.wait()
-
-
-
-
-
-      // =====================================================
-
-      // SUCCESS
-
-      // =====================================================
-
-
-
-      setBorrowAmount('')
-
-
-
-      setStatusMessage(
-
-        'Borrow successful! Your USDC has been borrowed.'
-
-      )
-
-
-
-
-
-      // =====================================================
-
-      // REFRESH BLOCKCHAIN DATA
-
-      // =====================================================
-
-
-
-      await loadBorrowPosition(
-
-        walletAddress
-
-      )
-
-
-
-
-
+        return
+      }
+
+      // If user has no PIN yet, prompt initial setup
+      if (hasPin === false) {
+        openPinSetup()
+        return
+      }
+
+      // Open PIN verification modal
+      setPinModalOpen(true)
     } catch (error) {
-
-      console.error(
-
-        'Borrow transaction failed:',
-
-        error
-
-      )
-
-
-
-
-
-      let message =
-
-        'Borrow transaction failed.'
-
-
-
-
-
-      // User rejected transaction
-
-      if (
-
-        error?.code ===
-
-        'ACTION_REJECTED'
-
-      ) {
-
-        message =
-
-          'Transaction was rejected in your wallet.'
-
-      }
-
-
-
-
-
-      // Smart contract revert reason
-
-      else if (error?.reason) {
-
-        message =
-
-          error.reason
-
-      }
-
-
-
-
-
-      // Ethers short message
-
-      else if (error?.shortMessage) {
-
-        message =
-
-          error.shortMessage
-
-      }
-
-
-
-
-
-      // Normal error
-
-      else if (error?.message) {
-
-        message =
-
-          error.message
-
-      }
-
-
-
-
-
-      setStatusMessage(message)
-
-    } finally {
-
-      setIsBorrowing(false)
-
+      console.error('Validation error before borrow:', error)
+      setFormError('Failed to initiate borrow transaction.')
     }
-
   }
 
+  const executeBorrow = async () => {
+    try {
+      setIsBorrowing(true)
+      setFormError('')
+      setStatusMessage('Connecting to your wallet...')
 
-
-
-
-  // =========================================================
-
-  // DISPLAY VALUES
-
-  // =========================================================
-
-
-
-  const collateralValue =
-
-    Number(collateral)
-
-
-
-  const borrowedValue =
-
-    Number(borrowed)
-
-
-
-  const maximumBorrowValue =
-
-    Number(maxBorrow)
-
-
-
-  const health =
-
-    healthFactor === null
-
-      ? null
-
-      : Number(healthFactor)
-
-
-
-
-
-  // =========================================================
-
-  // BORROWING UTILIZATION
-
-  //
-
-  // Instead of the old hard-coded 70%,
-
-  // calculate the percentage from actual
-
-  // blockchain values.
-
-  //
-
-  // Example:
-
-  //
-
-  // borrowed = 20
-
-  // available = 80
-
-  //
-
-  // utilization = 20%
-
-  // =========================================================
-
-
-
-  const totalBorrowCapacity =
-
-    borrowedValue +
-
-    maximumBorrowValue
-
-
-
-  const borrowingUtilization =
-
-    totalBorrowCapacity > 0
-
-      ? Math.min(
-
-          100,
-
-          (borrowedValue /
-
-            totalBorrowCapacity) *
-
-            100
-
+      if (!window.ethereum) {
+        throw new Error(
+          'MetaMask or another compatible wallet was not found.'
         )
+      }
 
-      : collateralValue > 0
+      const provider = new BrowserProvider(window.ethereum)
+      const network = await provider.getNetwork()
 
-        ? 0
+      if (network.chainId !== SEPOLIA_CHAIN_ID) {
+        throw new Error(
+          'Please switch MetaMask to the Sepolia network.'
+        )
+      }
 
-        : 0
+      const deployedCode = await provider.getCode(LENDING_POOL_ADDRESS)
+      if (deployedCode === '0x') {
+        throw new Error(
+          'No contract is deployed at the configured LendingPool address on Sepolia.'
+        )
+      }
 
+      const signer = await provider.getSigner()
+      const signerAddress = await signer.getAddress()
 
+      if (signerAddress.toLowerCase() !== walletAddress.toLowerCase()) {
+        throw new Error(
+          'Wallet account changed. Please try the borrow transaction again.'
+        )
+      }
 
+      const lendingPool = new Contract(
+        LENDING_POOL_ADDRESS,
+        LENDING_POOL_ABI,
+        signer
+      )
 
+      const amountInUSDC = parseUnits(borrowAmount.trim(), 6)
+
+      setStatusMessage('Checking borrowing conditions...')
+      await lendingPool.borrow.staticCall(amountInUSDC)
+
+      setStatusMessage('Confirm the borrowing transaction in your wallet...')
+      const transaction = await lendingPool.borrow(amountInUSDC)
+
+      setStatusMessage(
+        'Borrow transaction submitted. Waiting for blockchain confirmation...'
+      )
+      await transaction.wait()
+
+      setBorrowAmount('')
+      setStatusMessage('Borrow successful! Your USDC has been borrowed.')
+
+      await loadBorrowPosition(walletAddress, requestIdRef.current)
+    } catch (error) {
+      console.error('Borrow transaction failed:', error)
+      setStatusMessage('')
+
+      if (
+        error?.code === 'ACTION_REJECTED' ||
+        error?.code === 4001
+      ) {
+        setFormError('Transaction was rejected in your wallet.')
+      } else {
+        setFormError(
+          error?.reason ||
+            error?.shortMessage ||
+            error?.message ||
+            'Borrow transaction failed.'
+        )
+      }
+    } finally {
+      setIsBorrowing(false)
+    }
+  }
 
   // =========================================================
-
-  // HEALTH FACTOR BAR
-
-  //
-
-  // 2.0 or above = full bar
-
+  // DISPLAY VALUES & PROJECTION
   // =========================================================
 
+  const collateralValue = Number(collateral) || 0
+  const collateralUsdValue = Number(collateralUsd) || 0
+  const principalBorrowedValue = Number(principalBorrowed) || 0
+  const borrowedValue = Number(borrowed) || 0
+  const totalMaxBorrowValue = Number(totalMaxBorrow) || 0
+  const availableBorrowValue =
+    Number(formatUnits(availableBorrowWei, 6)) || 0
 
+  const currentLtvPercent =
+    collateralUsdValue > 0
+      ? (borrowedValue / collateralUsdValue) * 100
+      : 0
+
+  const hfMeta = getHealthFactorMeta(healthFactor)
 
   const healthPercentage =
-
-    health === null
-
+    !showLiveData || healthFactor === null
       ? 0
-
-      : !Number.isFinite(health)
-
+      : !Number.isFinite(healthFactor)
         ? 100
+        : Math.min(100, Math.max(0, (healthFactor / 2) * 100))
 
-        : Math.min(
+  const displayedHealthFactor = !showLiveData
+    ? '--'
+    : isLoadingPosition
+      ? 'Loading...'
+      : healthFactor === null
+        ? 'No Debt'
+        : healthFactor.toFixed(2)
 
-            100,
+  const enteredBorrowNumber = Number(borrowAmount)
+  const hasValidPreviewInput =
+    showLiveData &&
+    !isLoadingPosition &&
+    collateralValue > 0 &&
+    borrowAmount !== '' &&
+    Number.isFinite(enteredBorrowNumber) &&
+    enteredBorrowNumber > 0
 
-            (health / 2) * 100
+  const projectedDebt = hasValidPreviewInput
+    ? borrowedValue + enteredBorrowNumber
+    : null
 
-          )
+  const projectedLtvPercent =
+    projectedDebt !== null && collateralUsdValue > 0
+      ? (projectedDebt / collateralUsdValue) * 100
+      : null
 
+  const projectedHealthFactor =
+    projectedDebt !== null && projectedDebt > 0 && totalMaxBorrowValue > 0
+      ? totalMaxBorrowValue / projectedDebt
+      : null
 
+  const projectedHfMeta =
+    projectedHealthFactor !== null
+      ? getHealthFactorMeta(projectedHealthFactor)
+      : null
 
-
-
-  // =========================================================
-
-  // HEALTH FACTOR DISPLAY
-
-  // =========================================================
-
-
-
-  const displayedHealthFactor =
-
-    !walletAddress
-
-      ? '--'
-
-      : health === null
-
-        ? '--'
-
-        : !Number.isFinite(health) ||
-
-            health >= 999
-
-          ? '∞'
-
-          : health.toFixed(2)
-
-
-
-
-
-  // =========================================================
-
-  // RENDER
-
-  // =========================================================
-
-
+  const handleWalletAction = async () => {
+    try {
+      await connectWallet()
+    } catch (error) {
+      console.error('Wallet connection error:', error)
+    }
+  }
 
   return (
-
     <div className="borrow-page">
 
-
-
       {/* =====================================================
-
           PAGE HEADER
-
       ===================================================== */}
 
+      <div className="page-header borrow-page-header">
 
+        <div>
+          <p className="eyebrow">
+            LENDING
+          </p>
 
-      <div className="page-header">
+          <h1>
+            Borrow
+          </h1>
 
+          <p className="subtitle">
+            Borrow USDC using your deposited ETH collateral.
+          </p>
+        </div>
 
+        <div className="borrow-header-actions">
+          {!walletAddress && (
+            <button
+              type="button"
+              className="wallet-btn"
+              onClick={handleWalletAction}
+            >
+              Connect Wallet
+            </button>
+          )}
 
-        <p className="eyebrow">
+          {walletAddress && !isSepolia && (
+            <button
+              type="button"
+              className="wallet-btn"
+              onClick={handleWalletAction}
+            >
+              Switch to Sepolia
+            </button>
+          )}
 
-          LENDING
-
-        </p>
-
-
-
-        <h1>
-
-          Borrow
-
-        </h1>
-
-
-
-        <p className="subtitle">
-
-          Borrow USDC using your ETH as collateral.
-
-        </p>
-
-
+          {walletAddress && isSepolia && (
+            <button
+              type="button"
+              className="secondary-btn"
+              onClick={() => setRefreshTick((prev) => prev + 1)}
+              disabled={isLoadingPosition || isBorrowing}
+            >
+              {isLoadingPosition ? 'Refreshing...' : 'Refresh'}
+            </button>
+          )}
+        </div>
 
       </div>
 
 
-
+      {loadError && (
+        <div className="borrow-feedback-banner borrow-feedback-banner--error">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            className="secondary-btn"
+            onClick={() => setRefreshTick((prev) => prev + 1)}
+            disabled={isLoadingPosition}
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
 
       {/* =====================================================
-
           MAIN BORROW LAYOUT
-
       ===================================================== */}
-
-
 
       <div className="borrow-layout">
 
-
-
-
-
         {/* ===================================================
-
             LEFT SIDE
-
         =================================================== */}
-
-
 
         <div className="borrow-panel">
 
-
-
-
-
-          {/* =================================================
-
-              PANEL HEADER
-
-          ================================================= */}
-
-
-
           <div className="borrow-panel-header">
-
-
 
             <div>
 
-
-
               <p className="panel-eyebrow">
-
                 BORROW ASSET
-
               </p>
-
-
 
               <h2>
-
                 Borrow Against ETH
-
               </h2>
 
-
-
               <p>
-
-                Use your ETH collateral to borrow
-
-                USDC from the lending pool.
-
+                Use your ETH collateral to borrow USDC from the lending pool.
               </p>
 
-
-
             </div>
-
-
-
-
 
             <div className="borrow-asset-icon">
-
               $
-
             </div>
-
-
 
           </div>
 
 
-
-
-
-          {/* =================================================
-
-              COLLATERAL
-
-          ================================================= */}
-
-
+          {/* COLLATERAL */}
 
           <div className="collateral-box">
 
-
-
             <div className="collateral-header">
 
-
-
               <span>
-
-                Your Collateral
-
+                Your ETH Collateral
               </span>
 
-
-
               <strong>
-
-                {walletAddress
-
-                  ? `${collateralValue.toFixed(6)} ETH`
-
-                  : '-- ETH'}
-
+                {isLoadingPosition && walletAddress && isSepolia
+                  ? 'Loading...'
+                  : showLiveData
+                    ? `${collateralValue.toFixed(6)} ETH`
+                    : '-- ETH'}
               </strong>
 
-
-
             </div>
-
-
-
-
 
             <div className="collateral-bar">
 
-
-
               <div
-
                 className="collateral-bar-fill"
-
                 style={{
-
                   width:
-
-                    walletAddress &&
-
-                    collateralValue > 0
-
-                      ? '100%'
-
+                    showLiveData && collateralValue > 0
+                      ? `${Math.min(100, Math.max(8, currentLtvPercent))}%`
                       : '0%',
-
                 }}
-
               />
 
-
-
             </div>
-
-
-
-
 
             <div className="collateral-footer">
 
-
-
               <span>
-
-                Collateral Value
-
+                Collateral Value (USD)
               </span>
 
-
-
               <strong>
-
-                {walletAddress
-
-                  ? `${collateralValue.toFixed(6)} ETH`
-
-                  : '-- ETH'}
-
+                {isLoadingPosition && walletAddress && isSepolia
+                  ? 'Loading...'
+                  : showLiveData
+                    ? `$${collateralUsdValue.toFixed(2)}`
+                    : '--'}
               </strong>
 
-
-
             </div>
-
-
 
           </div>
 
 
-
-
-
-          {/* =================================================
-
-              BORROW AMOUNT
-
-          ================================================= */}
-
-
+          {/* BORROW AMOUNT */}
 
           <div className="borrow-amount-section">
 
-
-
             <div className="borrow-label-row">
 
-
-
-              <label>
-
+              <label htmlFor="borrow-usdc-input">
                 Amount to Borrow
-
               </label>
 
-
-
               <span>
-
                 Available:{' '}
-
-
-
-                {walletAddress
-
-                  ? `${maximumBorrowValue.toFixed(6)} USDC`
-
-                  : '-- USDC'}
-
-
-
+                {isLoadingPosition && walletAddress && isSepolia
+                  ? 'Loading...'
+                  : showLiveData
+                    ? `${availableBorrowValue.toFixed(6)} USDC`
+                    : '-- USDC'}
               </span>
 
-
-
             </div>
-
-
-
-
 
             <div className="borrow-input">
 
-
-
               <input
-
+                id="borrow-usdc-input"
                 type="number"
-
                 placeholder="0.00"
-
                 min="0"
-
-                step="0.01"
-
+                step="0.000001"
                 value={borrowAmount}
-
-                onChange={
-
-                  handleBorrowAmountChange
-
-                }
-
+                onChange={handleBorrowAmountChange}
                 disabled={
-
-                  !walletAddress ||
-
-                  isBorrowing
-
+                  !showLiveData ||
+                  isLoadingPosition ||
+                  isBorrowing ||
+                  availableBorrowWei <= 0n
                 }
-
               />
 
-
-
-
-
-              <button
-
-                type="button"
-
-                className="borrow-asset-selector"
-
-                onClick={handleMaxBorrow}
-
-                disabled={
-
-                  !walletAddress ||
-
-                  isBorrowing
-
-                }
-
-              >
-
-
-
-                <span>
-
-                  $
-
+              <div className="borrow-input-controls">
+                <span className="borrow-token-pill">
+                  <span>$</span>
+                  USDC
                 </span>
 
-
-
-                USDC
-
-
-
-                <span className="borrow-selector-arrow">
-
-                  ⌄
-
-                </span>
-
-
-
-              </button>
-
-
+                <button
+                  type="button"
+                  className="borrow-asset-selector"
+                  onClick={handleMaxBorrow}
+                  disabled={
+                    !showLiveData ||
+                    isLoadingPosition ||
+                    isBorrowing ||
+                    availableBorrowWei <= 0n
+                  }
+                >
+                  MAX
+                </button>
+              </div>
 
             </div>
 
-
+            {projectedDebt !== null && (
+              <div className="borrow-projection-note">
+                <span>
+                  After borrow: Debt {projectedDebt.toFixed(4)} USDC · LTV{' '}
+                  {projectedLtvPercent !== null
+                    ? `${projectedLtvPercent.toFixed(2)}%`
+                    : '--'}
+                </span>
+                {projectedHealthFactor !== null && projectedHfMeta && (
+                  <strong className={`borrow-hf-text--${projectedHfMeta.tone}`}>
+                    Est. HF {projectedHealthFactor.toFixed(2)} ({projectedHfMeta.label})
+                  </strong>
+                )}
+              </div>
+            )}
 
           </div>
 
 
-
-
-
-          {/* =================================================
-
-              BORROW INFORMATION
-
-          ================================================= */}
-
-
+          {/* BORROW INFORMATION */}
 
           <div className="borrow-info-grid">
 
-
-
-
-
-            {/* INTEREST */}
-
-
-
             <div className="borrow-info-card">
 
-
-
               <span>
-
                 Borrow Interest
-
               </span>
 
-
-
               <strong>
-
-                {walletAddress
-
-                  ? `${Number(
-
-                      interestRate
-
-                    ).toFixed(2)} %`
-
+                {showLiveData && interestRate
+                  ? `${interestRate}%`
                   : '-- %'}
-
               </strong>
-
-
 
             </div>
 
-
-
-
-
-            {/* AVAILABLE BORROW */}
-
-
-
             <div className="borrow-info-card">
 
-
-
               <span>
-
                 Available to Borrow
-
               </span>
 
-
-
               <strong>
-
-                {walletAddress
-
-                  ? `${maximumBorrowValue.toFixed(
-
-                      6
-
-                    )} USDC`
-
-                  : '-- USDC'}
-
+                {isLoadingPosition && walletAddress && isSepolia
+                  ? 'Loading...'
+                  : showLiveData
+                    ? `${availableBorrowValue.toFixed(4)} USDC`
+                    : '-- USDC'}
               </strong>
 
-
-
             </div>
-
-
-
-
-
-            {/* MAX LTV */}
-
-
 
             <div className="borrow-info-card">
 
-
-
               <span>
-
                 Maximum LTV
-
               </span>
 
-
-
               <strong>
-
-                {walletAddress
-
-                  ? `${Number(
-
-                      maxLTV
-
-                    ).toFixed(2)} %`
-
+                {showLiveData && maxLTV
+                  ? `${maxLTV}%`
                   : '-- %'}
-
               </strong>
 
-
-
             </div>
-
-
 
           </div>
 
 
-
-
-
-          {/* =================================================
-
-              HEALTH FACTOR
-
-          ================================================= */}
-
-
+          {/* HEALTH FACTOR */}
 
           <div className="health-factor-box">
 
-
-
             <div className="health-factor-icon">
-
               ♥
-
             </div>
-
-
-
-
 
             <div className="health-factor-content">
 
-
-
               <div className="health-factor-heading">
 
-
-
                 <span>
-
                   Health Factor
-
                 </span>
 
+                <div className="borrow-hf-status">
+                  <strong>
+                    {displayedHealthFactor}
+                  </strong>
 
-
-                <strong>
-
-                  {displayedHealthFactor}
-
-                </strong>
-
-
+                  {showLiveData && !isLoadingPosition && (
+                    <span className={`borrow-hf-badge borrow-hf-badge--${hfMeta.tone}`}>
+                      {hfMeta.label}
+                    </span>
+                  )}
+                </div>
 
               </div>
-
-
-
-
 
               <div className="health-factor-bar">
 
-
-
                 <div
-
-                  className="health-factor-fill"
-
+                  className={`health-factor-fill borrow-hf-fill--${hfMeta.tone}`}
                   style={{
-
-                    width:
-
-                      walletAddress
-
-                        ? `${healthPercentage}%`
-
-                        : '0%',
-
+                    width: `${healthPercentage}%`,
                   }}
-
                 />
-
-
 
               </div>
 
-
-
-
-
               <p>
-
-                Maintain a healthy collateral ratio
-
-                to avoid liquidation.
-
+                {!walletAddress
+                  ? 'Connect your wallet to calculate your position health factor.'
+                  : !isSepolia
+                    ? 'Switch MetaMask to Sepolia to view protocol health.'
+                    : loadError
+                      ? 'Unavailable while position data cannot be read.'
+                      : hfMeta.note}
               </p>
 
-
-
             </div>
-
-
 
           </div>
 
 
-
-
-
-          {/* =================================================
-
-              ACTION BUTTON
-
-          ================================================= */}
-
-
+          {/* ACTION BUTTON */}
 
           <button
-
             type="button"
-
             className="borrow-submit-btn"
-
             onClick={handleBorrow}
-
             disabled={
-
+              !showLiveData ||
+              isLoadingPosition ||
               isBorrowing ||
-
-              maximumBorrowValue <= 0
-
+              availableBorrowWei <= 0n
             }
-
           >
-
-          {isBorrowing
-
-                ? 'Borrowing...'
-
-                : maximumBorrowValue <= 0
-
-                  ? 'No Borrowing Capacity'
-
-                  : 'Borrow USDC'}
-
-
-
-            </button>
-
-
+            {isBorrowing
+              ? 'Borrowing...'
+              : !walletAddress
+                ? 'Connect Wallet to Borrow'
+                : !isSepolia
+                  ? 'Switch to Sepolia'
+                  : isLoadingPosition
+                    ? 'Loading Position...'
+                    : collateralWei <= 0n
+                      ? 'Deposit Collateral First'
+                      : availableBorrowWei <= 0n
+                        ? 'No Borrowing Capacity'
+                        : 'Borrow USDC'}
+          </button>
 
 
+          {/* ERROR MESSAGE */}
 
-          {/* =================================================
+          {(walletError || formError) && (
+            <p className="wallet-error">
+              {walletError || formError}
+            </p>
+          )}
 
-              NOTE
 
-          ================================================= */}
+          {/* STATUS MESSAGE */}
+
+          {statusMessage && (
+            <p className="transaction-note">
+              {statusMessage}
+            </p>
+          )}
 
 
+          {/* NOTE */}
 
           <p className="borrow-note">
-
-
-
             {!walletAddress
-
-
-
               ? 'Connect your wallet to check your collateral and borrowing capacity.'
-
-
-
-              : 'Borrowing capacity, debt and health factor are read directly from the LendingPool smart contract.'}
-
-
-
+              : !isSepolia
+                ? 'Wrong network detected. Switch MetaMask to Sepolia to borrow USDC.'
+                : collateralWei <= 0n
+                  ? 'Supply ETH collateral on the Lend page before borrowing USDC.'
+                  : 'Borrowing capacity, debt and health factor are read directly from the LendingPool smart contract.'}
           </p>
 
-
-
-
+          {showLiveData && !isLoadingPosition && collateralWei <= 0n && (
+            <div className="borrow-quick-link">
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => navigate('/lend')}
+              >
+                Go to Lend ETH
+              </button>
+            </div>
+          )}
 
         </div>
-
-
-
 
 
         {/* ===================================================
-
             RIGHT SIDE
-
         =================================================== */}
-
-
 
         <div className="borrow-side">
 
-
-
-
-
-          {/* =================================================
-
-              CURRENT BORROW POSITION
-
-          ================================================= */}
-
-
+          {/* CURRENT BORROW POSITION */}
 
           <div className="borrow-side-panel">
 
-
-
             <div className="side-panel-header">
-
-
 
               <div>
 
-
-
                 <p className="panel-eyebrow">
-
                   YOUR POSITION
-
                 </p>
 
-
-
                 <h3>
-
                   Borrow Position
-
                 </h3>
-
-
 
               </div>
 
-
-
-
-
               <span className="borrow-position-status">
-
-
-
-                {walletAddress
-
-                  ? active
-
-                    ? 'ACTIVE'
-
-                    : 'INACTIVE'
-
-                  : 'INACTIVE'}
-
-
-
+                {!walletAddress
+                  ? 'INACTIVE'
+                  : !isSepolia
+                    ? 'WRONG NETWORK'
+                    : isLoadingPosition
+                      ? 'LOADING'
+                      : active
+                        ? 'ACTIVE'
+                        : collateralWei > 0n
+                          ? 'COLLATERAL ONLY'
+                          : 'INACTIVE'}
               </span>
 
-
-
             </div>
-
-
-
-
 
             <div className="borrow-position">
 
-
-
-
-
-              {/* COLLATERAL */}
-
-
-
               <div className="borrow-position-row">
 
-
-
                 <span>
-
                   Collateral
-
                 </span>
 
-
-
                 <strong>
-
-
-
-                  {walletAddress
-
-                    ? `${collateralValue.toFixed(
-
-                        6
-
-                      )} ETH`
-
+                  {showLiveData
+                    ? `${collateralValue.toFixed(6)} ETH ($${collateralUsdValue.toFixed(2)})`
                     : '-- ETH'}
-
-
-
                 </strong>
-
-
 
               </div>
 
-
-
-
-
-              {/* BORROWED */}
-
-
-
               <div className="borrow-position-row">
 
-
-
                 <span>
-
-                  Borrowed
-
+                  Principal Borrowed
                 </span>
 
-
-
                 <strong>
-
-
-
-                  {walletAddress
-
-                    ? `${borrowedValue.toFixed(
-
-                        6
-
-                      )} USDC`
-
+                  {showLiveData
+                    ? `${principalBorrowedValue.toFixed(4)} USDC`
                     : '-- USDC'}
-
-
-
                 </strong>
-
-
 
               </div>
 
+              <div className="borrow-position-row">
 
+                <span>
+                  Current Debt
+                </span>
 
+                <strong>
+                  {showLiveData
+                    ? `${borrowedValue.toFixed(4)} USDC`
+                    : '-- USDC'}
+                </strong>
 
-
-              {/* INTEREST */}
-
-
+              </div>
 
               <div className="borrow-position-row">
 
-
-
                 <span>
-
-                  Borrow Interest
-
+                  Max Borrow Limit
                 </span>
 
+                <strong>
+                  {showLiveData
+                    ? `${totalMaxBorrowValue.toFixed(2)} USDC`
+                    : '-- USDC'}
+                </strong>
 
+              </div>
+
+              <div className="borrow-position-row">
+
+                <span>
+                  Current LTV
+                </span>
 
                 <strong>
-
-
-
-                  {walletAddress
-
-                    ? `${Number(
-
-                        interestRate
-
-                      ).toFixed(2)} %`
-
+                  {showLiveData
+                    ? `${currentLtvPercent.toFixed(2)}% / ${maxLTV || '70'}%`
                     : '-- %'}
-
-
-
                 </strong>
 
-
-
               </div>
-
-
-
-
-
-              {/* HEALTH */}
-
-
 
               <div className="borrow-position-row">
 
-
-
                 <span>
-
-                  Health Factor
-
+                  Borrow Interest
                 </span>
 
-
-
                 <strong>
-
-                  {displayedHealthFactor}
-
+                  {showLiveData && interestRate
+                    ? `${interestRate}%`
+                    : '-- %'}
                 </strong>
-
-
 
               </div>
 
+              <div className="borrow-position-row">
 
+                <span>
+                  Health Factor
+                </span>
 
+                <strong>
+                  {displayedHealthFactor === 'No Debt' || displayedHealthFactor === '--' || displayedHealthFactor === 'Loading...'
+                    ? displayedHealthFactor
+                    : `${displayedHealthFactor} (${hfMeta.label})`}
+                </strong>
 
+              </div>
 
             </div>
 
+            {showLiveData && borrowedValue > 0 && (
+              <div className="borrow-side-actions">
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => navigate('/repay')}
+                >
+                  Repay Debt
+                </button>
 
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => navigate('/risk-analysis')}
+                >
+                  Risk Analysis
+                </button>
+              </div>
+            )}
 
           </div>
 
 
-
-
-
-          {/* =================================================
-
-              BORROWING GUIDE
-
-          ================================================= */}
-
-
+          {/* BORROWING GUIDE */}
 
           <div className="borrow-side-panel">
 
-
-
             <div className="side-panel-header">
-
-
 
               <div>
 
-
-
                 <p className="panel-eyebrow">
-
                   BORROWING GUIDE
-
                 </p>
 
-
-
                 <h3>
-
                   How Borrowing Works
-
                 </h3>
-
-
 
               </div>
 
-
-
             </div>
-
-
-
-
 
             <div className="borrowing-steps">
 
-
-
-
-
-              {/* STEP 1 */}
-
-
-
               <div className="borrowing-step">
 
-
-
                 <div className="borrow-step-number">
-
                   01
-
                 </div>
-
-
 
                 <div>
 
-
-
                   <strong>
-
                     Deposit Collateral
-
                   </strong>
 
-
-
                   <p>
-
-                    Supply ETH to secure your
-
-                    borrowing position.
-
+                    Supply ETH to secure up to {maxLTV || '70'}% LTV borrowing capacity.
                   </p>
-
-
 
                 </div>
 
-
-
               </div>
-
-
-
-
-
-              {/* STEP 2 */}
-
-
 
               <div className="borrowing-step">
 
-
-
                 <div className="borrow-step-number">
-
                   02
-
                 </div>
-
-
 
                 <div>
 
-
-
                   <strong>
-
-                    Borrow USDC
-
+                    Verify PIN &amp; Borrow USDC
                   </strong>
 
-
-
                   <p>
-
-                    Borrow USDC within your
-
-                    available collateral limit.
-
+                    Borrow USDC within your available collateral limit at {interestRate || '10'}% APR.
                   </p>
-
-
 
                 </div>
 
-
-
               </div>
-
-
-
-
-
-              {/* STEP 3 */}
-
-
 
               <div className="borrowing-step">
 
-
-
                 <div className="borrow-step-number">
-
                   03
-
                 </div>
-
-
 
                 <div>
 
-
-
                   <strong>
-
-                    Monitor Risk
-
+                    Monitor Health Factor
                   </strong>
 
-
-
                   <p>
-
-                    Keep your health factor
-
-                    above the liquidation threshold.
-
+                    Keep your health factor at or above 1.0 to prevent liquidation.
                   </p>
-
-
 
                 </div>
 
-
-
               </div>
-
-
-
-
 
             </div>
 
-
-
           </div>
 
-
-
-
-
         </div>
-
-
 
       </div>
 
 
-
-
-
       {/* =====================================================
-
           RISK WARNING
-
       ===================================================== */}
-
-
 
       <div className="borrow-warning">
 
-
-
         <div className="borrow-warning-icon">
-
           !
-
         </div>
-
-
 
         <div>
 
-
-
           <strong>
-
             Borrowing involves risk
-
           </strong>
 
-
-
           <p>
-
-            If the value of your ETH collateral falls
-
-            below the required threshold, your position
-
-            may become eligible for liquidation.
-
+            If your Health Factor falls below 1.0 due to ETH price drops or accrued interest,
+            your collateral becomes eligible for liquidation.
           </p>
-
-
 
         </div>
 
-
-
       </div>
 
-
-
-
-
-      {/* =====================================================
-
-          ERROR MESSAGE
-
-      ===================================================== */}
-
-
-
-      {walletError && (
-
-
-
-        <p className="wallet-error">
-
-          {walletError}
-
-        </p>
-
-
-
-      )}
-
-
-
-
-
-      {/* =====================================================
-
-          STATUS MESSAGE
-
-      ===================================================== */}
-
-
-
-      {statusMessage && (
-
-
-
-        <p className="transaction-note">
-
-          {statusMessage}
-
-        </p>
-
-
-
-      )}
-
-
+      {/* Transaction PIN Modal */}
+      <TransactionPinModal
+        isOpen={pinModalOpen}
+        action="borrow"
+        actionTitle="Borrow USDC"
+        onSuccess={() => {
+          setPinModalOpen(false)
+          executeBorrow()
+        }}
+        onClose={() => setPinModalOpen(false)}
+      />
 
     </div>
-
   )
-
 }
-
-
-
-
 
 export default Borrow

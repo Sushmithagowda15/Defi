@@ -1,6 +1,72 @@
 import { BrowserProvider, formatEther } from 'ethers'
 
 const SEPOLIA_CHAIN_ID = '0xaa36a7'
+export const SEPOLIA_CHAIN_ID_DECIMAL = '11155111'
+
+export function normalizeChainId(rawChainId) {
+  if (rawChainId === undefined || rawChainId === null || rawChainId === '') {
+    return ''
+  }
+
+  try {
+    return BigInt(rawChainId).toString()
+  } catch {
+    return String(rawChainId)
+  }
+}
+
+export async function getSepoliaBalance(address) {
+  if (!window.ethereum || !address) {
+    return ''
+  }
+
+  const provider = new BrowserProvider(window.ethereum)
+  const balanceWei = await provider.getBalance(address)
+  return formatEther(balanceWei)
+}
+
+export async function getConnectedWalletState() {
+  if (!window.ethereum) {
+    return {
+      address: '',
+      chainId: '',
+      isSepolia: false,
+      balance: '',
+    }
+  }
+
+  const accounts = await window.ethereum.request({
+    method: 'eth_accounts',
+  })
+
+  const address = accounts?.[0] || ''
+  const rawChainId = await window.ethereum.request({
+    method: 'eth_chainId',
+  })
+  const chainId = normalizeChainId(rawChainId)
+  const isSepolia = chainId === SEPOLIA_CHAIN_ID_DECIMAL
+
+  if (!address) {
+    return {
+      address: '',
+      chainId,
+      isSepolia,
+      balance: '',
+    }
+  }
+
+  let balance = ''
+  if (isSepolia) {
+    balance = await getSepoliaBalance(address)
+  }
+
+  return {
+    address,
+    chainId,
+    isSepolia,
+    balance,
+  }
+}
 
 export async function connectWallet() {
   if (!window.ethereum) {
@@ -36,10 +102,6 @@ export async function connectWallet() {
   const network = await provider.getNetwork()
   const chainId = network.chainId.toString()
 
-  console.log('Network:', network.name)
-  console.log('Chain ID:', chainId)
-  console.log('Wallet:', address)
-
   // Confirm Sepolia
   if (chainId !== '11155111') {
     throw new Error(
@@ -50,8 +112,6 @@ export async function connectWallet() {
   // Get Sepolia ETH balance
   const balanceWei = await provider.getBalance(address)
   const balance = formatEther(balanceWei)
-
-  console.log('Sepolia ETH Balance:', balance)
 
   return {
     provider,

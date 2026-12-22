@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   BrowserProvider,
   Contract,
+  MaxUint256,
   formatEther,
   formatUnits,
-  MaxUint256,
 } from 'ethers'
 
 import { useWallet } from '../context/WalletContext'
@@ -17,590 +18,541 @@ import {
 
 import { predictRisk } from '../utils/riskApi'
 
+const SEPOLIA_CHAIN_ID = 11155111n
+
+function getHealthFactorMeta(healthFactor) {
+  if (healthFactor === null) {
+    return {
+      label: 'No Debt',
+      tone: 'neutral',
+      note: 'No outstanding borrowing · No liquidation risk',
+    }
+  }
+
+  if (healthFactor > 2.0) {
+    return {
+      label: 'Very Healthy',
+      tone: 'safe',
+      note: 'Very Healthy · Liquidates below 1.0',
+    }
+  }
+
+  if (healthFactor >= 1.5) {
+    return {
+      label: 'Healthy',
+      tone: 'safe',
+      note: 'Healthy · Liquidates below 1.0',
+    }
+  }
+
+  if (healthFactor > 1.0) {
+    return {
+      label: 'At Risk',
+      tone: 'warning',
+      note: 'At Risk · Close to 1.0 liquidation threshold',
+    }
+  }
+
+  return {
+    label: 'Liquidation Risk',
+    tone: 'danger',
+    note: 'Liquidation Risk (contract liquidates at HF < 1.0)',
+  }
+}
+
+function getAiTone(riskLevel) {
+  const normalized = String(riskLevel || '').toLowerCase()
+  if (normalized.includes('high')) return 'danger'
+  if (normalized.includes('medium') || normalized.includes('moderate')) {
+    return 'warning'
+  }
+  if (normalized.includes('low')) return 'safe'
+  return 'neutral'
+}
 
 function RiskAnalysis() {
-
-  const { walletAddress, walletError } = useWallet()
+  const navigate = useNavigate()
+  const {
+    walletAddress,
+    walletError,
+    isSepolia,
+    connectWallet,
+  } = useWallet()
   const { setRiskData } = useRisk()
 
   const [collateral, setCollateral] = useState(0)
+  const [principalBorrowed, setPrincipalBorrowed] = useState(0)
   const [borrowed, setBorrowed] = useState(0)
   const [collateralUSD, setCollateralUSD] = useState(0)
+  const [maxBorrow, setMaxBorrow] = useState(0)
+  const [availableBorrow, setAvailableBorrow] = useState(0)
 
   const [ltv, setLtv] = useState(null)
   const [collateralRatio, setCollateralRatio] = useState(null)
   const [healthFactor, setHealthFactor] = useState(null)
+
+  const [maxLtvContract, setMaxLtvContract] = useState(70)
+  const [interestRateContract, setInterestRateContract] = useState(10)
+  const [liquidationBonusContract, setLiquidationBonusContract] = useState(5)
 
   const [loanDuration, setLoanDuration] = useState(0)
   const [interestUSDC, setInterestUSDC] = useState(0)
 
   const [riskScore, setRiskScore] = useState(null)
   const [riskLevel, setRiskLevel] = useState('Awaiting Analysis')
-
   const [probabilities, setProbabilities] = useState({
     low: null,
     medium: null,
     high: null,
   })
-
   const [riskFactors, setRiskFactors] = useState([])
-
   const [recommendation, setRecommendation] = useState('')
+  const [aiUnavailable, setAiUnavailable] = useState(false)
 
   const [loading, setLoading] = useState(false)
-
-
+  const [loadError, setLoadError] = useState('')
   const [statusMessage, setStatusMessage] = useState('')
+  const [refreshTick, setRefreshTick] = useState(0)
 
+  const requestIdRef = useRef(0)
 
-  // =========================================
-  // Format helper
-  // =========================================
-
-  const formatNumber = (value, decimals = 2) => {
-
-    if (
-      value === null ||
-      value === undefined ||
-      Number.isNaN(value)
-    ) {
-      return '--'
-    }
-
-    if (!Number.isFinite(value)) {
-      return '∞'
-    }
-
-    return Number(value).toFixed(decimals)
-  }
-
-
-  // =========================================
-  // Risk progress
-  // =========================================
-
-  const getRiskProgress = () => {
-
-    if (riskScore === null) {
-      return 0
-    }
-
-    return Math.min(
-      Math.max(Number(riskScore), 0),
-      100
-    )
-  }
-
-
-  // =========================================
-  // Health progress
-  // =========================================
-
-  const getHealthProgress = () => {
-
-    if (healthFactor === null) {
-      return 0
-    }
-
-    if (!Number.isFinite(healthFactor)) {
-      return 100
-    }
-
-    return Math.min(
-      (healthFactor / 2) * 100,
-      100
-    )
-  }
-
-
-  // =========================================
-  // Load blockchain + AI risk data
-  // =========================================
-
-  const loadRiskData = useCallback(async (address, isCurrent = () => true) => {
-
-    if (!window.ethereum || !address) {
-      return
-    }
-
-
-    // -----------------------------------------
-    // Blockchain connection
-    // -----------------------------------------
-
-    const provider =
-      new BrowserProvider(window.ethereum)
-
-    const lendingPool =
-      new Contract(
-        LENDING_POOL_ADDRESS,
-        LENDING_POOL_ABI,
-        provider
-      )
-
-
-    // -----------------------------------------
-    // Read loan
-    // -----------------------------------------
-
-    const loan = await lendingPool.loans(address)
-    if (!isCurrent()) return
-
-
-    // -----------------------------------------
-    // Collateral
-    // ETH uses 18 decimals
-    // -----------------------------------------
-
-    const collateralAmount =
-      Number(
-        formatEther(
-          loan.collateralAmount
-        )
-      )
-
-
-    setCollateral(collateralAmount)
-
-
-    // -----------------------------------------
-    // Principal borrowed
-    // USDC uses 6 decimals
-    // -----------------------------------------
-
-    const principalBorrowed =
-      Number(
-        formatUnits(
-          loan.borrowedAmount,
-          6
-        )
-      )
-
-
-    // -----------------------------------------
-    // Current debt including interest
-    // -----------------------------------------
-
-    const currentDebtRaw =
-      await lendingPool.getCurrentDebt(address)
-      if (!isCurrent()) return
-
-
-    const currentDebt =
-      Number(
-        formatUnits(
-          currentDebtRaw,
-          6
-        )
-      )
-
-
-    setBorrowed(currentDebt)
-
-
-    // -----------------------------------------
-    // Collateral USD value
-    // Contract returns 18-decimal USD
-    // -----------------------------------------
-
-    const collateralValueRaw =
-      await lendingPool.getCollateralValue(address)
-      if (!isCurrent()) return
-
-
-    const collateralValue =
-      Number(
-        formatUnits(
-          collateralValueRaw,
-          18
-        )
-      )
-
-
-    setCollateralUSD(collateralValue)
-
-
-    // -----------------------------------------
-    // Maximum borrow amount
-    // USDC, 6 decimals
-    // -----------------------------------------
-
-    const maxBorrowRaw =
-      await lendingPool.getMaxBorrowAmount(address)
-      if (!isCurrent()) return
-
-
-    const maxBorrow =
-      Number(
-        formatUnits(
-          maxBorrowRaw,
-          6
-        )
-      )
-
-
-    // -----------------------------------------
-    // Health factor
-    // -----------------------------------------
-
-    const healthFactorRaw =
-      await lendingPool.getHealthFactor(address)
-      if (!isCurrent()) return
-
-
-    let currentHealthFactor
-
-    if (
-      healthFactorRaw === MaxUint256 ||
-      healthFactorRaw >= MaxUint256
-    ) {
-
-      currentHealthFactor = Infinity
-
-    } else {
-
-      currentHealthFactor =
-        Number(
-          formatUnits(
-            healthFactorRaw,
-            18
-          )
-        )
-
-    }
-
-
-    setHealthFactor(currentHealthFactor)
-
-
-    // -----------------------------------------
-    // LTV
-    // -----------------------------------------
-
-    let currentLTV = 0
-
-    if (collateralValue > 0) {
-
-      currentLTV =
-        (currentDebt / collateralValue) * 100
-
-    }
-
-
-    setLtv(currentLTV)
-
-
-    // -----------------------------------------
-    // Collateral ratio
-    // -----------------------------------------
-
-    let currentCollateralRatio = Infinity
-
-    if (currentDebt > 0) {
-
-      currentCollateralRatio =
-        (collateralValue / currentDebt) * 100
-
-    }
-
-
-    setCollateralRatio(
-      currentCollateralRatio
-    )
-
-
-    // -----------------------------------------
-    // Loan duration
-    // -----------------------------------------
-
-    let durationDays = 0
-
-    if (
-      loan.startTime &&
-      loan.startTime > 0
-    ) {
-
-      const startTimestamp =
-        Number(loan.startTime)
-
-      const nowSeconds =
-        Math.floor(
-          Date.now() / 1000
-        )
-
-      durationDays =
-        Math.max(
-          0,
-          (nowSeconds - startTimestamp) /
-          86400
-        )
-
-    }
-
-
-    setLoanDuration(durationDays)
-
-
-    // -----------------------------------------
-    // Interest
-    // -----------------------------------------
-
-    const interest =
-      Math.max(
-        0,
-        currentDebt - principalBorrowed
-      )
-
-
-    setInterestUSDC(interest)
-
-
-    // =========================================
-    // No active borrowing position
-    // =========================================
-
-    if (
-      collateralAmount <= 0 ||
-      currentDebt <= 0
-    ) {
-      setRiskData(null)
-
-      setRiskScore(null)
-      setRiskLevel(
-        collateralAmount > 0
-          ? 'No Borrowing'
-          : 'No Position'
-      )
-
-      setProbabilities({
-        low: null,
-        medium: null,
-        high: null,
-      })
-
-      setRiskFactors([])
-
-      setRecommendation(
-        collateralAmount > 0
-          ? 'Your collateral is supplied, but there is currently no outstanding borrowing position to analyze.'
-          : 'Supply ETH collateral and borrow USDC to create a lending position for AI risk analysis.'
-      )
-
-      setStatusMessage(
-        'Blockchain position loaded. No active borrowing position requires AI analysis.'
-      )
-
-      return
-    }
-
-
-    // =========================================
-    // ETH price
-    // =========================================
-    //
-    // collateral USD value comes directly from
-    // the protocol, so derive ETH price from:
-    //
-    // collateral USD / collateral ETH
-    //
-    // =========================================
-
-    let ethPriceUSD = 0
-
-    if (collateralAmount > 0) {
-
-      ethPriceUSD =
-        collateralValue /
-        collateralAmount
-
-    }
-
-
-    // =========================================
-    // AI API request
-    // =========================================
-
-    setStatusMessage(
-      'Blockchain data loaded. Running AI risk analysis...'
-    )
-
-
-    const aiResult =
-      await predictRisk({
-
-        collateral_eth:
-          collateralAmount,
-
-        eth_price_usd:
-          ethPriceUSD,
-
-        collateral_usd:
-          collateralValue,
-
-        borrowed_usdc:
-          principalBorrowed,
-
-        ltv:
-          currentLTV / 100,
-
-        loan_duration_days:
-          durationDays,
-
-        interest_usdc:
-          interest,
-
-        current_debt_usdc:
-          currentDebt,
-
-        max_borrow_usdc:
-          maxBorrow,
-
-        health_factor:
-          Number.isFinite(currentHealthFactor)
-            ? currentHealthFactor
-            : 10,
-
-      })
-
-
-
-      if (!isCurrent()) return
-
-
-    // =========================================
-    // Store AI result
-    // =========================================
-
-    setRiskLevel(
-      aiResult.risk_level
-    )
-
-
-    setRiskScore(
-      aiResult.risk_score
-    )
-
-
-    setProbabilities(
-      aiResult.probabilities || {
-        low: 0,
-        medium: 0,
-        high: 0,
-      }
-    )
-
-
-    setRiskFactors(
-      aiResult.risk_factors || []
-    )
-
-
-    setRecommendation(
-      aiResult.recommendation || ''
-    )
-
-    setRiskData({
-      walletAddress: address,
-      riskLevel: aiResult.risk_level,
-      riskScore: aiResult.risk_score,
-      probabilities: aiResult.probabilities || {
-        low: 0,
-        medium: 0,
-        high: 0,
-      },
-      riskFactors: aiResult.risk_factors || [],
-      recommendation: aiResult.recommendation || '',
-      collateralETH: collateralAmount,
-      collateralUSD: collateralValue,
-      principalBorrowedUSDC: principalBorrowed,
-      currentDebtUSDC: currentDebt,
-      interestUSDC: interest,
-      ltvPercent: currentLTV,
-      healthFactor: currentHealthFactor,
-      loanDurationDays: durationDays,
-    })
-
-
-    setStatusMessage(
-      'AI risk analysis completed successfully.'
-    )
-
-  }, [setRiskData])
-
-
-  // =========================================
-  // Connect wallet
-  // =========================================
-
-
-useEffect(() => {
-    let active = true
-
-    // Clear data belonging to the previous wallet.
+  const resetAnalysisState = useCallback(() => {
     setRiskData(null)
-
     setCollateral(0)
+    setPrincipalBorrowed(0)
     setBorrowed(0)
     setCollateralUSD(0)
-
+    setMaxBorrow(0)
+    setAvailableBorrow(0)
     setLtv(null)
     setCollateralRatio(null)
     setHealthFactor(null)
-
     setLoanDuration(0)
     setInterestUSDC(0)
-
     setRiskScore(null)
     setRiskLevel('Awaiting Analysis')
-
     setProbabilities({
       low: null,
       medium: null,
       high: null,
     })
-
     setRiskFactors([])
     setRecommendation('')
+    setAiUnavailable(false)
+  }, [setRiskData])
 
-    setStatusMessage(
-      walletAddress ? 'Loading blockchain position...' : ''
-    )
-    setLoading(Boolean(walletAddress))
+  const formatNumber = (value, decimals = 2) => {
+    if (
+      value === null ||
+      value === undefined ||
+      Number.isNaN(value) ||
+      !Number.isFinite(value)
+    ) {
+      return '--'
+    }
 
-    if (walletAddress) {
-      const runAnalysis = async () => {
-        try {
-          await loadRiskData(walletAddress, () => active)
-        } catch (error) {
-          if (!active) return
+    return Number(value).toFixed(decimals)
+  }
 
-          console.error('Risk analysis error:', error)
+  // =========================================
+  // Load blockchain + AI risk data
+  // =========================================
 
-          setRiskData(null)
-          setStatusMessage(
-            error?.message || 'Failed to load risk analysis.'
-          )
-        } finally {
-          if (active) {
-            setLoading(false)
-          }
-        }
+  const loadRiskData = useCallback(
+    async (address, requestId) => {
+      const isCurrent = () => requestId === requestIdRef.current
+
+      if (!window.ethereum || !address) {
+        return
       }
 
-      runAnalysis()
+      const provider = new BrowserProvider(window.ethereum)
+      const network = await provider.getNetwork()
+
+      if (!isCurrent()) return
+
+      if (network.chainId !== SEPOLIA_CHAIN_ID) {
+        resetAnalysisState()
+        setLoadError('')
+        return
+      }
+
+      const lendingPool = new Contract(
+        LENDING_POOL_ADDRESS,
+        LENDING_POOL_ABI,
+        provider
+      )
+
+      setStatusMessage('Loading live position from Sepolia LendingPool...')
+
+      const [
+        loan,
+        currentDebtRaw,
+        collateralValueRaw,
+        maxBorrowRaw,
+        healthFactorRaw,
+        rawMaxLtv,
+        rawInterestRate,
+        rawLiquidationBonus,
+      ] = await Promise.all([
+        lendingPool.loans(address),
+        lendingPool.getCurrentDebt(address),
+        lendingPool.getCollateralValue(address),
+        lendingPool.getMaxBorrowAmount(address),
+        lendingPool.getHealthFactor(address),
+        lendingPool.MAX_LTV(),
+        lendingPool.INTEREST_RATE(),
+        lendingPool.LIQUIDATION_BONUS(),
+      ])
+
+      if (!isCurrent()) return
+
+      // LendingPool.sol units:
+      // - ETH collateral, USD collateral value, Health Factor: 18 decimals
+      // - USDC principal, current debt, max borrow: 6 decimals
+      // - MAX_LTV (70), INTEREST_RATE (10), LIQUIDATION_BONUS (5): whole percentages
+      const collateralAmount = Number(
+        formatEther(loan.collateralAmount ?? loan[0] ?? 0n)
+      )
+      const principalAmount = Number(
+        formatUnits(loan.borrowedAmount ?? loan[1] ?? 0n, 6)
+      )
+      const startTimeRaw = loan.startTime ?? loan[2] ?? 0n
+
+      const currentDebt = Number(formatUnits(currentDebtRaw, 6))
+      const collateralValue = Number(formatUnits(collateralValueRaw, 18))
+      const maxBorrowCap = Number(formatUnits(maxBorrowRaw, 6))
+      const remainingBorrowCap = Math.max(0, maxBorrowCap - currentDebt)
+
+      const parsedHealthFactor =
+        healthFactorRaw === MaxUint256 || healthFactorRaw >= MaxUint256
+          ? null
+          : Number(formatUnits(healthFactorRaw, 18))
+
+      const contractMaxLtv = Number(rawMaxLtv) || 70
+      const contractInterest = Number(rawInterestRate) || 10
+      const contractLiqBonus = Number(rawLiquidationBonus) || 5
+
+      const currentLTV =
+        collateralValue > 0 ? (currentDebt / collateralValue) * 100 : 0
+
+      const currentCollateralRatio =
+        currentDebt > 0 && collateralValue > 0
+          ? (collateralValue / currentDebt) * 100
+          : null
+
+      let durationDays = 0
+      if (startTimeRaw && Number(startTimeRaw) > 0) {
+        const startTimestamp = Number(startTimeRaw)
+        const nowSeconds = Math.floor(Date.now() / 1000)
+        durationDays = Math.max(0, (nowSeconds - startTimestamp) / 86400)
+      }
+
+      const interest = Math.max(0, currentDebt - principalAmount)
+
+      setCollateral(collateralAmount)
+      setPrincipalBorrowed(principalAmount)
+      setBorrowed(currentDebt)
+      setCollateralUSD(collateralValue)
+      setMaxBorrow(maxBorrowCap)
+      setAvailableBorrow(remainingBorrowCap)
+      setHealthFactor(parsedHealthFactor)
+      setMaxLtvContract(contractMaxLtv)
+      setInterestRateContract(contractInterest)
+      setLiquidationBonusContract(contractLiqBonus)
+      setLtv(currentLTV)
+      setCollateralRatio(currentCollateralRatio)
+      setLoanDuration(durationDays)
+      setInterestUSDC(interest)
+      setLoadError('')
+
+      // No active debt -> clear AI prediction & report zero liquidation risk
+      if (collateralAmount <= 0 || currentDebt <= 0) {
+        setRiskData(null)
+        setRiskScore(null)
+        setAiUnavailable(false)
+        setRiskLevel(collateralAmount > 0 ? 'No Debt' : 'No Position')
+        setProbabilities({ low: null, medium: null, high: null })
+        setRiskFactors([])
+        setRecommendation(
+          collateralAmount > 0
+            ? 'ETH collateral is supplied with zero debt. There is currently no borrowing-related liquidation risk.'
+            : 'Supply ETH collateral and borrow USDC to create a lending position for AI risk analysis.'
+        )
+        setStatusMessage(
+          'On-chain position loaded. No active borrowing position requires AI risk scoring.'
+        )
+        return
+      }
+
+      // Active debt + collateral -> run AI risk prediction independently
+      const ethPriceUSD =
+        collateralAmount > 0 ? collateralValue / collateralAmount : 0
+
+      setStatusMessage('On-chain data loaded. Running AI risk analysis...')
+
+      try {
+        const aiResult = await predictRisk({
+          collateral_eth: collateralAmount,
+          eth_price_usd: ethPriceUSD,
+          collateral_usd: collateralValue,
+          borrowed_usdc: principalAmount,
+          ltv: currentLTV / 100,
+          loan_duration_days: durationDays,
+          interest_usdc: interest,
+          current_debt_usdc: currentDebt,
+          max_borrow_usdc: maxBorrowCap,
+          health_factor:
+            parsedHealthFactor !== null &&
+            Number.isFinite(parsedHealthFactor)
+              ? parsedHealthFactor
+              : 10,
+        })
+
+        if (!isCurrent()) return
+
+        setRiskLevel(aiResult.risk_level)
+        setRiskScore(aiResult.risk_score)
+        setProbabilities(
+          aiResult.probabilities || { low: 0, medium: 0, high: 0 }
+        )
+        setRiskFactors(aiResult.risk_factors || [])
+        setRecommendation(aiResult.recommendation || '')
+        setAiUnavailable(false)
+
+        setRiskData({
+          walletAddress: address,
+          riskLevel: aiResult.risk_level,
+          riskScore: aiResult.risk_score,
+          probabilities: aiResult.probabilities || {
+            low: 0,
+            medium: 0,
+            high: 0,
+          },
+          riskFactors: aiResult.risk_factors || [],
+          recommendation: aiResult.recommendation || '',
+          collateralETH: collateralAmount,
+          collateralUSD: collateralValue,
+          principalBorrowedUSDC: principalAmount,
+          currentDebtUSDC: currentDebt,
+          interestUSDC: interest,
+          ltvPercent: currentLTV,
+          healthFactor: parsedHealthFactor ?? Infinity,
+          loanDurationDays: durationDays,
+        })
+
+        setStatusMessage('On-chain & AI risk analysis updated successfully.')
+      } catch (aiError) {
+        console.error('AI Risk service error:', aiError)
+
+        if (!isCurrent()) return
+
+        setRiskData(null)
+        setRiskScore(null)
+        setRiskLevel('AI Service Offline')
+        setProbabilities({ low: null, medium: null, high: null })
+        setRiskFactors([])
+        setRecommendation('')
+        setAiUnavailable(true)
+        setStatusMessage(
+          'AI risk service is offline. Showing live Sepolia smart-contract risk metrics.'
+        )
+      }
+    },
+    [resetAnalysisState, setRiskData]
+  )
+
+  useEffect(() => {
+    const requestId = ++requestIdRef.current
+
+    if (!walletAddress || !isSepolia) {
+      resetAnalysisState()
+      setLoadError('')
+      setStatusMessage('')
+      setLoading(false)
+      return () => {
+        requestIdRef.current += 1
+      }
     }
+
+    const runAnalysis = async () => {
+      try {
+        setLoading(true)
+        setLoadError('')
+        await loadRiskData(walletAddress, requestId)
+      } catch (error) {
+        console.error('Risk analysis error:', error)
+
+        if (requestId === requestIdRef.current) {
+          resetAnalysisState()
+          setLoadError(
+            error?.shortMessage ||
+              error?.reason ||
+              error?.message ||
+              'Failed to load risk analysis from Sepolia.'
+          )
+          setStatusMessage('')
+        }
+      } finally {
+        if (requestId === requestIdRef.current) {
+          setLoading(false)
+        }
+      }
+    }
+
+    runAnalysis()
 
     return () => {
-      active = false
+      requestIdRef.current += 1
     }
-  }, [walletAddress, loadRiskData, setRiskData])
+  }, [
+    walletAddress,
+    isSepolia,
+    refreshTick,
+    loadRiskData,
+    resetAnalysisState,
+  ])
 
+  const showLiveData = Boolean(
+    walletAddress && isSepolia && !loadError
+  )
 
+  const hfMeta = getHealthFactorMeta(healthFactor)
+  const aiTone = riskScore !== null ? getAiTone(riskLevel) : hfMeta.tone
+
+  const riskProgressPercent =
+    riskScore !== null
+      ? Math.min(Math.max(Number(riskScore), 0), 100)
+      : 0
+
+  const healthProgressPercent =
+    !showLiveData || healthFactor === null
+      ? 0
+      : Math.min(Math.max((healthFactor / 2) * 100, 0), 100)
+
+  const ltvUtilizationPercent =
+    showLiveData && maxLtvContract > 0 && ltv !== null
+      ? Math.min(100, Math.max(0, (ltv / maxLtvContract) * 100))
+      : 0
+
+  const debtToCollateralBarPercent =
+    showLiveData && collateralUSD > 0
+      ? Math.min(100, Math.max(0, (borrowed / collateralUSD) * 100))
+      : 0
+
+  // Dynamic guidance derived strictly from contract state (used directly when AI is offline or no debt)
+  const buildDynamicGuidance = () => {
+    if (!walletAddress) {
+      return {
+        headline: 'Connect your wallet to analyze lending risk.',
+        detail:
+          'Risk metrics, Health Factor, LTV utilization, and AI predictions require a Sepolia wallet connection.',
+      }
+    }
+
+    if (!isSepolia) {
+      return {
+        headline: 'Switch MetaMask to Ethereum Sepolia.',
+        detail:
+          'Smart-contract risk metrics are read exclusively from the Sepolia LendingPool deployment.',
+      }
+    }
+
+    if (loadError) {
+      return {
+        headline: 'Unable to evaluate lending risk right now.',
+        detail: loadError,
+      }
+    }
+
+    if (loading) {
+      return {
+        headline: 'Evaluating your Sepolia position...',
+        detail:
+          'Reading collateral, current debt, borrowing capacity, and running risk models.',
+      }
+    }
+
+    if (collateral <= 0) {
+      return {
+        headline: 'No ETH collateral supplied yet.',
+        detail:
+          'Supply ETH on the Lend page to establish borrowing capacity at 70% LTV.',
+      }
+    }
+
+    if (borrowed <= 0 || healthFactor === null) {
+      return {
+        headline: 'Zero Debt — No Liquidation Risk',
+        detail: `You have $${formatNumber(
+          collateralUSD,
+          2
+        )} in ETH collateral with no outstanding USDC debt (${formatNumber(
+          maxBorrow,
+          2
+        )} USDC available borrowing capacity).`,
+      }
+    }
+
+    if (recommendation) {
+      return {
+        headline: recommendation,
+        detail:
+          'Generated by the AI risk engine alongside live Sepolia Health Factor and LTV thresholds.',
+      }
+    }
+
+    if (healthFactor <= 1.0) {
+      return {
+        headline:
+          'Urgent: Your position is at Liquidation Risk (HF ≤ 1.0).',
+        detail: `Your current debt ($${formatNumber(
+          borrowed,
+          2
+        )} USDC) is at or above the contract maximum borrowing threshold ($${formatNumber(
+          maxBorrow,
+          2
+        )} USDC at ${maxLtvContract}% LTV). Repay USDC or deposit more ETH collateral immediately.`,
+      }
+    }
+
+    if (healthFactor <= 1.5 || (ltv !== null && ltv >= maxLtvContract * 0.8)) {
+      return {
+        headline:
+          'Caution: Elevated LTV — consider repaying debt or adding ETH.',
+        detail: `Your Health Factor is ${healthFactor.toFixed(
+          2
+        )} and current LTV is ${formatNumber(
+          ltv,
+          2
+        )}% out of ${maxLtvContract}% max. Additional interest or an ETH price decline could push HF below 1.0.`,
+      }
+    }
+
+    return {
+      headline:
+        'Position Healthy — maintain collateral buffer above liquidation rules.',
+      detail: `Your Health Factor is ${healthFactor.toFixed(
+        2
+      )} with ${formatNumber(
+        availableBorrow,
+        2
+      )} USDC remaining capacity below the ${maxLtvContract}% LTV cap.`,
+    }
+  }
+
+  const guidance = buildDynamicGuidance()
+
+  const handleWalletAction = async () => {
+    try {
+      await connectWallet()
+    } catch (error) {
+      console.error('Wallet connection error:', error)
+    }
+  }
 
   return (
-
     <div className="risk-page">
-
 
       {/* =====================================
           PAGE HEADER
@@ -614,31 +566,101 @@ useEffect(() => {
             AI ANALYTICS
           </p>
 
-
           <h1>
             Risk Analysis
           </h1>
 
-
           <p className="subtitle">
-            Monitor your collateral health, borrowing risk
-            and AI-based lending risk assessment.
+            Monitor collateral health, LTV utilization, borrowing capacity,
+            and AI lending risk assessment.
           </p>
 
         </div>
 
+        <div className="risk-header-controls">
+          <div className="risk-engine-status">
+            <span
+              className={`risk-status-dot ${
+                !walletAddress || !isSepolia
+                  ? 'risk-status-dot--neutral'
+                  : aiUnavailable
+                    ? 'risk-status-dot--warning'
+                    : ''
+              }`}
+            ></span>
 
-        <div className="risk-engine-status">
+            <span>
+              {!walletAddress
+                ? 'Wallet Disconnected'
+                : !isSepolia
+                  ? 'Wrong Network'
+                  : loading
+                    ? 'Analyzing...'
+                    : aiUnavailable
+                      ? 'Contract Live · AI Offline'
+                      : riskScore !== null
+                        ? 'AI Analysis Active'
+                        : 'Protocol Engine Ready'}
+            </span>
+          </div>
 
-          <span className="risk-status-dot"></span>
+          {!walletAddress && (
+            <button
+              type="button"
+              className="wallet-btn"
+              onClick={handleWalletAction}
+            >
+              Connect Wallet
+            </button>
+          )}
 
-          {walletAddress
-            ? 'AI Analysis Active'
-            : 'AI Risk Engine Ready'}
+          {walletAddress && !isSepolia && (
+            <button
+              type="button"
+              className="wallet-btn"
+              onClick={handleWalletAction}
+            >
+              Switch to Sepolia
+            </button>
+          )}
 
+          {walletAddress && isSepolia && (
+            <button
+              type="button"
+              className="secondary-btn"
+              onClick={() => setRefreshTick((prev) => prev + 1)}
+              disabled={loading}
+            >
+              {loading ? 'Refreshing...' : 'Refresh'}
+            </button>
+          )}
         </div>
 
       </div>
+
+
+      {loadError && (
+        <div className="risk-feedback-banner risk-feedback-banner--error">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            className="secondary-btn"
+            onClick={() => setRefreshTick((prev) => prev + 1)}
+            disabled={loading}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+
+      {loading && walletAddress && isSepolia && (
+        <div className="risk-feedback-banner risk-feedback-banner--loading">
+          <span>
+            {statusMessage || 'Loading on-chain metrics and running risk analysis...'}
+          </span>
+        </div>
+      )}
 
 
       {/* =====================================
@@ -646,21 +668,17 @@ useEffect(() => {
           ===================================== */}
 
       {walletAddress && (
-
         <div className="risk-wallet-status">
-
           <span>
-            Connected Wallet
+            {isSepolia
+              ? 'Sepolia Connected Wallet'
+              : 'Connected Wallet (Wrong Network)'}
           </span>
 
           <strong>
-            {walletAddress.slice(0, 6)}
-            ...
-            {walletAddress.slice(-4)}
+            {walletAddress.slice(0, 6)}...{walletAddress.slice(-4)}
           </strong>
-
         </div>
-
       )}
 
 
@@ -670,15 +688,12 @@ useEffect(() => {
 
       <section className="risk-overview-grid">
 
-
         {/* Overall Risk */}
-
         <div className="risk-main-card">
 
           <div className="risk-card-header">
 
             <div>
-
               <p className="risk-card-label">
                 AI RISK ASSESSMENT
               </p>
@@ -686,65 +701,85 @@ useEffect(() => {
               <h2>
                 Risk Score
               </h2>
-
             </div>
 
-
-            <div className="risk-score-badge">
-
-              {riskScore !== null
-                ? formatNumber(riskScore, 0)
-                : '--'}
-
+            <div className={`risk-score-badge risk-score-badge--${aiTone}`}>
+              {loading && walletAddress && isSepolia
+                ? '...'
+                : riskScore !== null
+                  ? formatNumber(riskScore, 0)
+                  : '--'}
             </div>
 
           </div>
 
-
           <div className="risk-score-area">
 
             <div
-              className="risk-circle"
+              className={`risk-circle risk-circle--${aiTone}`}
               style={{
-                '--risk-progress': `${getRiskProgress()}%`
+                '--risk-deg': `${(riskProgressPercent / 100) * 360}deg`,
               }}
             >
-
               <div>
-
                 <strong>
-                  {riskScore !== null
-                    ? formatNumber(riskScore, 0)
-                    : '--'}
+                  {loading && walletAddress && isSepolia
+                    ? '...'
+                    : riskScore !== null
+                      ? formatNumber(riskScore, 0)
+                      : '--'}
                 </strong>
 
                 <span>
-                  / 100
+                  {riskScore !== null
+                    ? '/ 100 Score'
+                    : aiUnavailable
+                      ? 'AI Offline'
+                      : healthFactor === null && showLiveData
+                        ? 'No Debt'
+                        : '/ 100'}
                 </span>
-
               </div>
-
             </div>
-
 
             <div className="risk-summary">
 
               <span className="risk-level-label">
-                CURRENT AI RISK LEVEL
+                CURRENT RISK CLASSIFICATION
               </span>
 
               <h3>
-                {riskLevel}
+                {!walletAddress
+                  ? 'Wallet Not Connected'
+                  : !isSepolia
+                    ? 'Switch to Sepolia'
+                    : loadError
+                      ? 'Data Unavailable'
+                      : loading
+                        ? 'Analyzing...'
+                        : riskScore !== null
+                          ? riskLevel
+                          : healthFactor === null
+                            ? collateral > 0
+                              ? 'No Debt · Safe'
+                              : 'No Active Position'
+                            : `${hfMeta.label} (Protocol)`}
               </h3>
 
               <p>
-
-                {walletAddress
-                  ? riskScore !== null
-                    ? 'Risk is estimated by the trained Random Forest model using your current lending position.'
-                    : recommendation || 'No active borrowing position.'
-                  : 'Connect your wallet to run AI risk analysis on your current lending position.'}
-
+                {!walletAddress
+                  ? 'Connect your Sepolia wallet to evaluate collateral health and AI lending risk.'
+                  : !isSepolia
+                    ? 'Wrong network detected. Switch MetaMask to Sepolia to analyze your position.'
+                    : loadError
+                      ? 'Contract data could not be loaded. Click Retry above.'
+                      : loading
+                        ? 'Evaluating blockchain balances, LTV, duration, and Health Factor...'
+                        : riskScore !== null
+                          ? 'Score estimated by the Random Forest model from your live collateral, debt, LTV, duration, and Health Factor.'
+                          : aiUnavailable
+                            ? 'AI risk service (:8002) is offline. Protocol Health Factor and LTV bars remain live below.'
+                            : recommendation || 'No active borrowing position requires AI risk scoring.'}
               </p>
 
             </div>
@@ -754,22 +789,25 @@ useEffect(() => {
         </div>
 
 
-        {/* Health Factor */}
-
+        {/* Health Factor Card */}
         <div className="risk-stat-card">
 
           <div className="risk-stat-top">
 
             <div>
-
               <p className="risk-card-label">
                 HEALTH FACTOR
               </p>
 
               <h3>
-                {formatNumber(healthFactor, 2)}
+                {!showLiveData
+                  ? '--'
+                  : loading
+                    ? 'Loading...'
+                    : healthFactor === null
+                      ? 'No Debt'
+                      : healthFactor.toFixed(2)}
               </h3>
-
             </div>
 
             <div className="risk-stat-icon">
@@ -778,76 +816,187 @@ useEffect(() => {
 
           </div>
 
+          {showLiveData && !loading && (
+            <div className="risk-hf-pill-row">
+              <span className={`risk-hf-badge risk-hf-badge--${hfMeta.tone}`}>
+                {hfMeta.label}
+              </span>
+            </div>
+          )}
 
           <div className="risk-progress">
-
             <div
-              className="risk-progress-fill"
+              className={`risk-progress-fill risk-progress-fill--${hfMeta.tone}`}
               style={{
-                width: `${getHealthProgress()}%`
+                width: `${healthProgressPercent}%`,
               }}
             ></div>
-
           </div>
 
-
           <p className="risk-stat-description">
-
-            {walletAddress
-              ? 'Protocol health factor read directly from the LendingPool contract.'
-              : 'Connect your wallet to read your protocol health factor.'}
-
+            {!walletAddress
+              ? 'Connect your wallet to read your protocol Health Factor.'
+              : !isSepolia
+                ? 'Switch MetaMask to Sepolia to view live Health Factor.'
+                : loadError
+                  ? 'Unavailable due to RPC error.'
+                  : hfMeta.note}
           </p>
 
         </div>
 
 
-        {/* AI Risk Level */}
-
+        {/* LTV Utilization Card */}
         <div className="risk-stat-card">
 
           <div className="risk-stat-top">
 
             <div>
-
               <p className="risk-card-label">
-                AI RISK LEVEL
+                LTV UTILIZATION
               </p>
 
               <h3>
-                {riskScore === null
-                  ? '--'
-                  : riskLevel}
+                {!showLiveData || ltv === null
+                  ? '-- %'
+                  : loading
+                    ? 'Loading...'
+                    : `${ltv.toFixed(2)}%`}
               </h3>
-
             </div>
 
             <div className="risk-stat-icon">
-              AI
+              %
             </div>
 
           </div>
 
-
-          <div className="risk-progress">
-
-            <div
-              className="risk-progress-fill"
-              style={{
-                width: `${getRiskProgress()}%`
-              }}
-            ></div>
-
+          <div className="risk-hf-pill-row">
+            <span className="risk-ltv-limit">
+              {showLiveData
+                ? `Max LTV: ${maxLtvContract}% · Debt Cap: $${formatNumber(maxBorrow, 2)}`
+                : `Contract Limit: ${maxLtvContract}% Max LTV`}
+            </span>
           </div>
 
+          <div className="risk-progress">
+            <div
+              className={`risk-progress-fill ${
+                ltvUtilizationPercent >= 90
+                  ? 'risk-progress-fill--danger'
+                  : ltvUtilizationPercent >= 70
+                    ? 'risk-progress-fill--warning'
+                    : 'risk-progress-fill--safe'
+              }`}
+              style={{
+                width: `${ltvUtilizationPercent}%`,
+              }}
+            ></div>
+          </div>
 
           <p className="risk-stat-description">
-
-            {riskScore === null
-              ? 'AI analysis will appear after a borrowing position is detected.'
-              : 'Classification generated by the Random Forest risk model.'}
-
+            {showLiveData
+              ? `${availableBorrow.toFixed(2)} USDC available borrowing capacity remaining before ${maxLtvContract}% limit.`
+              : `Shows how close your debt is to the smart contract ${maxLtvContract}% LTV borrowing cap.`}
           </p>
+
+        </div>
+
+      </section>
+
+
+      {/* =====================================
+          COLLATERAL VS DEBT VISUALIZATION
+          ===================================== */}
+
+      <section className="risk-section">
+
+        <div className="risk-section-header">
+          <div>
+            <p className="risk-card-label">
+              RISK VISUALIZATION
+            </p>
+
+            <h2>
+              Collateral Coverage &amp; Liquidation Buffer
+            </h2>
+          </div>
+
+          <span className="risk-analysis-badge">
+            {showLiveData
+              ? `LIQUIDATION BELOW HF 1.0 · +${liquidationBonusContract}% BONUS`
+              : 'CONTRACT RULES'}
+          </span>
+        </div>
+
+        <div className="risk-visual-bars">
+
+          {/* Bar 1: Collateral vs Debt */}
+          <div className="risk-visual-card">
+            <div className="risk-visual-top">
+              <span>Collateral Value vs. Current Debt</span>
+              <strong>
+                {showLiveData
+                  ? `$${formatNumber(collateralUSD, 2)} USD vs. ${formatNumber(
+                      borrowed,
+                      4
+                    )} USDC`
+                  : '--'}
+              </strong>
+            </div>
+
+            <div className="risk-compare-track">
+              <div
+                className="risk-compare-threshold"
+                style={{ left: `${maxLtvContract}%` }}
+                title={`${maxLtvContract}% Max LTV / Liquidation boundary`}
+              ></div>
+              <div
+                className={`risk-compare-fill risk-progress-fill--${hfMeta.tone}`}
+                style={{ width: `${debtToCollateralBarPercent}%` }}
+              ></div>
+            </div>
+
+            <div className="risk-visual-legend">
+              <span>0% Debt</span>
+              <span>
+                {maxLtvContract}% LTV Cap (${formatNumber(maxBorrow, 2)} Max Borrow)
+              </span>
+              <span>100% Collateral</span>
+            </div>
+          </div>
+
+          {/* Bar 2: Health Factor Scale */}
+          <div className="risk-visual-card">
+            <div className="risk-visual-top">
+              <span>Health Factor Safety Scale (Liquidation Threshold: HF &lt; 1.0)</span>
+              <strong>
+                {!showLiveData
+                  ? '--'
+                  : healthFactor === null
+                    ? 'No Debt (Safe)'
+                    : `${healthFactor.toFixed(2)} · ${hfMeta.label}`}
+              </strong>
+            </div>
+
+            <div className="risk-compare-track">
+              <div
+                className="risk-compare-threshold"
+                style={{ left: '50%' }}
+                title="HF = 1.0 Liquidation Boundary"
+              ></div>
+              <div
+                className={`risk-compare-fill risk-progress-fill--${hfMeta.tone}`}
+                style={{ width: `${healthProgressPercent}%` }}
+              ></div>
+            </div>
+
+            <div className="risk-visual-legend">
+              <span>0.0 (Liquidated)</span>
+              <span>1.0 Liquidation Cutoff</span>
+              <span>2.0+ Very Healthy</span>
+            </div>
+          </div>
 
         </div>
 
@@ -863,186 +1012,121 @@ useEffect(() => {
         <div className="risk-section-header">
 
           <div>
-
             <p className="risk-card-label">
               POSITION ANALYSIS
             </p>
 
             <h2>
-              Your Lending Position
+              Your Lending Position Metrics
             </h2>
-
           </div>
 
-
           <span className="risk-analysis-badge">
-
-            {walletAddress
-              ? riskScore !== null
-                ? 'AI ANALYSIS COMPLETE'
-                : 'NO ACTIVE BORROWING'
-              : 'CONNECT WALLET'}
-
+            {!walletAddress
+              ? 'CONNECT WALLET'
+              : !isSepolia
+                ? 'WRONG NETWORK'
+                : loading
+                  ? 'LOADING...'
+                  : riskScore !== null
+                    ? 'AI ANALYSIS COMPLETE'
+                    : borrowed > 0
+                      ? 'PROTOCOL METRICS'
+                      : 'NO ACTIVE BORROWING'}
           </span>
 
         </div>
 
-
         <div className="position-analysis-grid">
 
-
-          {/* Collateral */}
-
           <div className="analysis-stat">
-
-            <span>
-              Collateral
-            </span>
-
+            <span>Deposited Collateral</span>
             <strong>
-              {walletAddress
-                ? `${formatNumber(collateral, 6)} ETH`
-                : '-- ETH'}
+              {showLiveData ? `${formatNumber(collateral, 6)} ETH` : '-- ETH'}
             </strong>
-
-            <small>
-              Current deposited collateral
-            </small>
-
+            <small>ETH collateral in LendingPool</small>
           </div>
 
-
-          {/* Collateral USD */}
-
           <div className="analysis-stat">
-
-            <span>
-              Collateral Value
-            </span>
-
+            <span>Collateral Value</span>
             <strong>
-              {walletAddress
-                ? `$${formatNumber(collateralUSD, 2)}`
-                : '--'}
+              {showLiveData ? `$${formatNumber(collateralUSD, 2)}` : '--'}
             </strong>
-
-            <small>
-              Protocol-reported USD value
-            </small>
-
+            <small>Contract USD value (18 decimals)</small>
           </div>
 
-
-          {/* Borrowed */}
-
           <div className="analysis-stat">
-
-            <span>
-              Current Debt
-            </span>
-
+            <span>Principal Borrowed</span>
             <strong>
-              {walletAddress
-                ? `${formatNumber(borrowed, 6)} USDC`
+              {showLiveData
+                ? `${formatNumber(principalBorrowed, 4)} USDC`
                 : '-- USDC'}
             </strong>
-
-            <small>
-              Principal plus accrued interest
-            </small>
-
+            <small>Original borrowed USDC principal</small>
           </div>
 
-
-          {/* LTV */}
-
           <div className="analysis-stat">
-
-            <span>
-              Loan-to-Value
-            </span>
-
+            <span>Current Debt</span>
             <strong>
-
-              {walletAddress && ltv !== null
-                ? ltv < 0.01
-                  ? '<0.01 %'
-                  : `${formatNumber(ltv, 4)} %`
-                : '-- %'}
-
+              {showLiveData
+                ? `${formatNumber(borrowed, 4)} USDC`
+                : '-- USDC'}
             </strong>
-
             <small>
-              Current debt relative to collateral value
+              Includes {formatNumber(interestUSDC, 6)} USDC accrued interest
             </small>
-
           </div>
 
-
-          {/* Collateral Ratio */}
-
           <div className="analysis-stat">
-
-            <span>
-              Collateral Ratio
-            </span>
-
+            <span>Max Borrowing Capacity</span>
             <strong>
-
-              {walletAddress && collateralRatio !== null
-                ? collateralRatio > 1000
-                  ? `${(collateralRatio / 100).toFixed(0)}×`
-                  : `${formatNumber(collateralRatio, 2)} %`
-                : '-- %'}
-
+              {showLiveData
+                ? `${formatNumber(maxBorrow, 2)} USDC`
+                : '-- USDC'}
             </strong>
-
-            <small>
-              Collateral value compared with current debt
-            </small>
-
+            <small>Total capacity at {maxLtvContract}% MAX LTV</small>
           </div>
 
-
-          {/* Loan Duration */}
+          <div className="analysis-stat">
+            <span>Available to Borrow</span>
+            <strong>
+              {showLiveData
+                ? `${formatNumber(availableBorrow, 2)} USDC`
+                : '-- USDC'}
+            </strong>
+            <small>Remaining borrowing headroom</small>
+          </div>
 
           <div className="analysis-stat">
-
-            <span>
-              Loan Duration
-            </span>
-
+            <span>Current LTV / Collateral Ratio</span>
             <strong>
-              {walletAddress
+              {showLiveData && ltv !== null
+                ? `${ltv < 0.01 && borrowed > 0 ? '<0.01' : formatNumber(ltv, 2)}%`
+                : '-- %'}
+            </strong>
+            <small>
+              {showLiveData && collateralRatio !== null
+                ? `Collateral ratio: ${
+                    collateralRatio > 1000
+                      ? `${(collateralRatio / 100).toFixed(0)}×`
+                      : `${formatNumber(collateralRatio, 1)}%`
+                  }`
+                : 'No active debt ratio'}
+            </small>
+          </div>
+
+          <div className="analysis-stat">
+            <span>Loan Duration &amp; Rate</span>
+            <strong>
+              {showLiveData
                 ? `${formatNumber(loanDuration, 1)} days`
                 : '--'}
             </strong>
-
             <small>
-              Time since borrowing started
+              {showLiveData
+                ? `Interest Rate: ${interestRateContract}% APR`
+                : `Contract interest rate: ${interestRateContract}%`}
             </small>
-
-          </div>
-
-
-          {/* Interest */}
-
-          <div className="analysis-stat">
-
-            <span>
-              Accrued Interest
-            </span>
-
-            <strong>
-              {walletAddress
-                ? `${formatNumber(interestUSDC, 6)} USDC`
-                : '-- USDC'}
-            </strong>
-
-            <small>
-              Current debt minus principal
-            </small>
-
           </div>
 
         </div>
@@ -1055,13 +1139,10 @@ useEffect(() => {
           ===================================== */}
 
       {riskScore !== null && (
-
         <section className="risk-section">
 
           <div className="risk-section-header">
-
             <div>
-
               <p className="risk-card-label">
                 MODEL OUTPUT
               </p>
@@ -1069,283 +1150,153 @@ useEffect(() => {
               <h2>
                 AI Risk Probabilities
               </h2>
-
             </div>
-
           </div>
-
 
           <div className="risk-factors-grid">
 
             <div className="risk-factor-card">
-
-              <div className="risk-factor-icon">
-                L
-              </div>
-
+              <div className="risk-factor-icon">L</div>
               <div>
-
-                <h3>
-                  Low Risk
-                </h3>
-
-                <p>
-                  Model probability for the Low risk class.
-                </p>
-
+                <h3>Low Risk</h3>
+                <p>Model probability for the Low risk class.</p>
               </div>
-
               <span className="factor-status">
-                {formatNumber(
-                  probabilities.low,
-                  2
-                )}%
+                {formatNumber(probabilities.low, 2)}%
               </span>
-
             </div>
 
-
             <div className="risk-factor-card">
-
-              <div className="risk-factor-icon">
-                M
-              </div>
-
+              <div className="risk-factor-icon">M</div>
               <div>
-
-                <h3>
-                  Medium Risk
-                </h3>
-
-                <p>
-                  Model probability for the Medium risk class.
-                </p>
-
+                <h3>Medium Risk</h3>
+                <p>Model probability for the Medium risk class.</p>
               </div>
-
               <span className="factor-status">
-                {formatNumber(
-                  probabilities.medium,
-                  2
-                )}%
+                {formatNumber(probabilities.medium, 2)}%
               </span>
-
             </div>
 
-
             <div className="risk-factor-card">
-
-              <div className="risk-factor-icon">
-                H
-              </div>
-
+              <div className="risk-factor-icon">H</div>
               <div>
-
-                <h3>
-                  High Risk
-                </h3>
-
-                <p>
-                  Model probability for the High risk class.
-                </p>
-
+                <h3>High Risk</h3>
+                <p>Model probability for the High risk class.</p>
               </div>
-
               <span className="factor-status">
-                {formatNumber(
-                  probabilities.high,
-                  2
-                )}%
+                {formatNumber(probabilities.high, 2)}%
               </span>
-
             </div>
 
           </div>
 
         </section>
-
       )}
 
 
       {/* =====================================
-          RISK FACTORS
+          RISK FACTORS & PROTOCOL RULES
           ===================================== */}
 
       <section className="risk-section">
 
         <div className="risk-section-header">
-
           <div>
-
             <p className="risk-card-label">
-              AI RISK FACTORS
+              RISK DRIVERS
             </p>
 
             <h2>
-              What Influences Your Risk?
+              What Influences Liquidation Risk?
             </h2>
-
           </div>
-
         </div>
-
 
         <div className="risk-factors-grid">
 
-
-          {/* Health Factor */}
-
           <div className="risk-factor-card">
-
-            <div className="risk-factor-icon">
-              ♥
-            </div>
-
+            <div className="risk-factor-icon">♥</div>
             <div>
-
-              <h3>
-                Health Factor
-              </h3>
-
+              <h3>Health Factor</h3>
               <p>
-                {healthFactor !== null
-                  ? `Current protocol health factor: ${formatNumber(healthFactor, 2)}.`
-                  : 'Protocol health factor will be evaluated after wallet connection.'}
+                {!showLiveData
+                  ? 'Health Factor measures your max borrow capacity vs. debt.'
+                  : healthFactor === null
+                    ? 'Currently No Debt — liquidation cannot occur with 0 USDC debt.'
+                    : `Current HF is ${healthFactor.toFixed(
+                        2
+                      )}. Positions liquidate strictly below 1.0.`}
               </p>
-
             </div>
-
             <span className="factor-status">
-              PROTOCOL
+              {showLiveData ? hfMeta.label.toUpperCase() : 'PROTOCOL'}
             </span>
-
           </div>
 
-
-          {/* LTV */}
-
           <div className="risk-factor-card">
-
-            <div className="risk-factor-icon">
-              %
-            </div>
-
+            <div className="risk-factor-icon">%</div>
             <div>
-
-              <h3>
-                Loan-to-Value
-              </h3>
-
+              <h3>Loan-to-Value ({maxLtvContract}% Max)</h3>
               <p>
-                {ltv !== null
-                  ? ltv < 0.01
-                    ? 'Current LTV is below 0.01%.'
-                    : `Current LTV is ${formatNumber(ltv, 4)}%.`
-                  : 'LTV will be calculated from collateral value and current debt.'}
+                {showLiveData && ltv !== null
+                  ? `Current LTV is ${formatNumber(
+                      ltv,
+                      2
+                    )}%. Exceeding ${maxLtvContract}% pushes Health Factor below 1.0.`
+                  : 'Higher LTV leaves less buffer against ETH price drops.'}
               </p>
-
             </div>
-
-            <span className="factor-status">
-              MODEL INPUT
-            </span>
-
+            <span className="factor-status">ON-CHAIN</span>
           </div>
 
-
-          {/* Collateral */}
-
           <div className="risk-factor-card">
-
-            <div className="risk-factor-icon">
-              Ξ
-            </div>
-
+            <div className="risk-factor-icon">Ξ</div>
             <div>
-
-              <h3>
-                Collateral Value
-              </h3>
-
+              <h3>ETH Price Volatility</h3>
               <p>
                 {collateralUSD > 0
-                  ? `Current collateral value is approximately $${formatNumber(collateralUSD, 2)}.`
-                  : 'Collateral value will be read from the lending protocol.'}
+                  ? `Your collateral value ($${formatNumber(
+                      collateralUSD,
+                      2
+                    )}) moves with Chainlink ETH/USD price feeds.`
+                  : 'Falling ETH USD prices directly reduce your collateral value and HF.'}
               </p>
-
             </div>
-
-            <span className="factor-status">
-              MODEL INPUT
-            </span>
-
+            <span className="factor-status">CHAINLINK</span>
           </div>
-
-
-          {/* ML */}
 
           <div className="risk-factor-card">
-
-            <div className="risk-factor-icon">
-              AI
-            </div>
-
+            <div className="risk-factor-icon">AI</div>
             <div>
-
-              <h3>
-                Random Forest
-              </h3>
-
+              <h3>Random Forest Engine</h3>
               <p>
-                The trained ML model classifies the lending position
-                into Low, Medium or High risk.
+                {aiUnavailable
+                  ? 'AI backend (:8002) is currently unreachable; on-chain Health Factor remains active.'
+                  : 'Evaluates ETH collateral, debt, LTV, loan duration, and Health Factor.'}
               </p>
-
             </div>
-
             <span className="factor-status">
-              {riskScore !== null
-                ? 'ACTIVE'
-                : 'READY'}
+              {aiUnavailable
+                ? 'OFFLINE'
+                : riskScore !== null
+                  ? 'ACTIVE'
+                  : 'READY'}
             </span>
-
           </div>
 
-
-          {/* Dynamic AI factors */}
-
-          {riskFactors.map(
-            (factor, index) => (
-
-              <div
-                className="risk-factor-card"
-                key={`${factor}-${index}`}
-              >
-
-                <div className="risk-factor-icon">
-                  !
-                </div>
-
-                <div>
-
-                  <h3>
-                    AI Risk Signal
-                  </h3>
-
-                  <p>
-                    {factor}
-                  </p>
-
-                </div>
-
-                <span className="factor-status">
-                  AI
-                </span>
-
+          {riskFactors.map((factor, index) => (
+            <div
+              className="risk-factor-card"
+              key={`${factor}-${index}`}
+            >
+              <div className="risk-factor-icon">!</div>
+              <div>
+                <h3>AI Risk Signal</h3>
+                <p>{factor}</p>
               </div>
-
-            )
-          )}
+              <span className="factor-status">AI</span>
+            </div>
+          ))}
 
         </div>
 
@@ -1353,45 +1304,56 @@ useEffect(() => {
 
 
       {/* =====================================
-          RECOMMENDATION
+          DYNAMIC RECOMMENDATION
           ===================================== */}
 
-      <section className="risk-recommendation">
+      <section className={`risk-recommendation risk-recommendation--${hfMeta.tone}`}>
 
         <div className="recommendation-icon">
           ◆
         </div>
 
-
         <div>
-
           <p className="risk-card-label">
-            AI RISK RECOMMENDATION
+            RISK GUIDANCE &amp; ACTIONS
           </p>
 
+          <h3>{guidance.headline}</h3>
 
-          <h3>
-
-            {walletAddress
-              ? recommendation ||
-                'Run the AI analysis to receive a recommendation.'
-              : 'Connect your wallet to begin AI risk analysis.'}
-
-          </h3>
-
-
-          <p>
-
-            {walletAddress
-              ? riskScore !== null
-                ? 'This recommendation is generated from the current blockchain position and the trained Random Forest risk model.'
-                : 'Your blockchain position has been loaded, but there is no active borrowing position to analyze.'
-              : 'The AI service will analyze your actual LendingPool position after your wallet is connected.'}
-
-          </p>
-
+          <p>{guidance.detail}</p>
         </div>
 
+        <div className="risk-recommendation-actions">
+          {showLiveData && borrowed > 0 && (
+            <button
+              type="button"
+              className="wallet-btn"
+              onClick={() => navigate('/repay')}
+            >
+              Repay USDC
+            </button>
+          )}
+
+          {showLiveData && (
+            <button
+              type="button"
+              className="secondary-btn"
+              onClick={() => navigate('/lend')}
+            >
+              {collateral > 0 ? 'Add Collateral' : 'Supply ETH'}
+            </button>
+          )}
+
+          {showLiveData && collateral > 0 && availableBorrow > 0 && (
+            <button
+              type="button"
+              className="secondary-btn"
+              onClick={() => navigate('/borrow')}
+            >
+              Borrow USDC
+            </button>
+          )}
+        </div>
 
       </section>
 
@@ -1401,25 +1363,19 @@ useEffect(() => {
           ===================================== */}
 
       {walletError && (
-
         <p className="wallet-error">
           {walletError}
         </p>
-
       )}
 
-
-      {statusMessage && (
-
+      {statusMessage && !loading && (
         <p className="transaction-note">
           {statusMessage}
         </p>
-
       )}
 
     </div>
   )
 }
-
 
 export default RiskAnalysis
